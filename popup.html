@@ -2,77 +2,85 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>X 灌水回复筛查</title>
+  <title>X Reply Cleaner</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <h1>X 灌水回复筛查 <small>v1.2.7</small></h1>
-  <p class="desc">在 x.com 打开你的「回复」页或「按日期直达」的搜索页，右下角会出现筛查浮窗。删除有两种人工可控模式，都在浮窗里操作。</p>
+  <div class="header-row">
+    <h1><span data-i18n="title">X 灌水回复筛查</span> <small>v1.3.2</small></h1>
+    <button id="langToggle" type="button" class="lang-btn" title="Switch language / 切换语言">EN</button>
+  </div>
+  <p class="desc" data-i18n="desc">在 x.com 打开你的「回复」页或「按日期直达」的搜索页，右下角会出现筛查浮窗。删除有两种人工可控模式，都在浮窗里操作。</p>
 
   <div class="top-action">
-    <button id="openPanel" class="primary full">开启 / 打开浮窗（扫描当前 X 页）</button>
-    <button id="exitPlugin" type="button" class="full" style="margin-top:6px;">退出插件（彻底关闭浮窗并清掉标记）</button>
+    <button id="openPanel" class="primary full" data-i18n="openPanel">开启 / 打开浮窗（扫描当前 X 页）</button>
+    <button id="exitPlugin" type="button" class="full" style="margin-top:6px;" data-i18n="exitPlugin">退出插件（彻底关闭浮窗并清掉标记）</button>
   </div>
 
-  <label class="row">目标账号 <input id="handle" type="text" placeholder="留空 = 自动识别" spellcheck="false"></label>
+  <label class="row"><span data-i18n="targetHandle">目标账号</span> <input id="handle" type="text" data-i18n-placeholder="handlePlaceholder" placeholder="留空 = 自动识别" spellcheck="false"></label>
 
   <div class="date-box">
     <div class="date-head">
-      <span>日期范围（本地时间）</span>
-      <button id="clearDates" type="button" class="small">清空日期</button>
+      <span data-i18n="dateRange">日期范围（本地时间）</span>
+      <button id="clearDates" type="button" class="small" data-i18n="clearDates">清空日期</button>
     </div>
     <div class="date-inputs">
-      <input id="dateFrom" type="date" title="开始日期">
+      <input id="dateFrom" type="date" data-i18n-title="startDate" title="开始日期">
       <span>～</span>
-      <input id="dateTo" type="date" title="结束日期">
+      <input id="dateTo" type="date" data-i18n-title="endDate" title="结束日期">
     </div>
-    <button id="dateJump" type="button" class="full jump">按日期直达（打开 X 搜索列出该时间段的回复）</button>
+    <button id="dateJump" type="button" class="full jump" data-i18n="dateJump">按日期直达（打开 X 搜索列出该时间段的回复）</button>
     <div class="quick-days" id="quickDays" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">
-      <button type="button" class="small" data-days="7">7天前</button>
-      <button type="button" class="small" data-days="15">15天前</button>
-      <button type="button" class="small" data-days="30">30天前</button>
-      <button type="button" class="small" data-days="60">60天前</button>
-      <button type="button" class="small" data-days="90">90天前</button>
+      <button type="button" class="small" data-days="7" data-i18n="d7">7天前</button>
+      <button type="button" class="small" data-days="15" data-i18n="d15">15天前</button>
+      <button type="button" class="small" data-days="30" data-i18n="d30">30天前</button>
+      <button type="button" class="small" data-days="60" data-i18n="d60">60天前</button>
+      <button type="button" class="small" data-days="90" data-i18n="d90">90天前</button>
     </div>
-    <div class="date-hint">按回复发布日期（本地时间）筛选，留空表示不限。「按日期直达」会先保存设置再跳转。</div>
+    <div class="date-hint" data-i18n="dateHint">按回复发布日期（本地时间）筛选，留空表示不限。「按日期直达」会先保存设置再跳转。</div>
   </div>
 
-  <div class="sec">文字水贴规则</div>
-  <label class="row"><input id="textOn" type="checkbox"> 启用文字水贴规则</label>
-  <label class="row">过短阈值（有效字数 ≤）<input id="short" type="number" min="0" max="200"></label>
+  <div class="sec" data-i18n="secText">文字水贴规则</div>
+  <label class="row"><input id="textOn" type="checkbox"> <span data-i18n="enableText">启用文字水贴规则</span></label>
+  <label class="row"><span data-i18n="shortLimit">过短阈值（有效字数 ≤）</span><input id="short" type="number" min="0" max="200"></label>
 
-  <div class="sec">① 保护条件：满足任一条 → 绝不预选</div>
-  <label class="row">曝光量 ≥ <input id="protectViews" type="number" min="0" placeholder="不限"> 则保留</label>
-  <label class="row"><input id="engage" type="checkbox"> 高互动保留</label>
-  <div class="row sub">点赞 ≥ <input id="likes" type="number" min="0"> 或 回复 ≥ <input id="replies" type="number" min="0"></div>
-  <label class="row">总互动 ≥ <input id="engageTh" type="number" min="0" placeholder="不限"> 则保留</label>
-  <label class="row">回复率 ≥ <input id="protectRR" type="number" min="0" step="0.1" placeholder="不限">% 则保留</label>
-  <label class="row">互动率 ≥ <input id="protectER" type="number" min="0" step="0.1" placeholder="不限">% 则保留</label>
+  <div class="sec" data-i18n="secProtect">① 保护条件：满足任一条 → 绝不预选</div>
+  <label class="row"><span data-i18n="protectViewsPre">曝光量 ≥</span> <input id="protectViews" type="number" min="0" data-i18n-placeholder="noLimit" placeholder="不限"> <span data-i18n="keepSuffix">则保留</span></label>
+  <label class="row"><input id="engage" type="checkbox"> <span data-i18n="protectEngage">高互动保留</span></label>
+  <div class="row sub"><span data-i18n="likesGe">点赞 ≥</span> <input id="likes" type="number" min="0"> <span data-i18n="orRepliesGe">或 回复 ≥</span> <input id="replies" type="number" min="0"></div>
+  <label class="row"><span data-i18n="totalEngGe">总互动 ≥</span> <input id="engageTh" type="number" min="0" data-i18n-placeholder="noLimit" placeholder="不限"> <span data-i18n="keepSuffix">则保留</span></label>
+  <label class="row"><span data-i18n="rrGe">回复率 ≥</span> <input id="protectRR" type="number" min="0" step="0.1" data-i18n-placeholder="noLimit" placeholder="不限">% <span data-i18n="keepSuffix">则保留</span></label>
+  <label class="row"><span data-i18n="erGe">互动率 ≥</span> <input id="protectER" type="number" min="0" step="0.1" data-i18n-placeholder="noLimit" placeholder="不限">% <span data-i18n="keepSuffix">则保留</span></label>
 
-  <div class="sec">② 低数据自动标为水贴（默认关闭）</div>
-  <label class="row"><input id="lowViewsOn" type="checkbox"> 曝光量 ≤ <input id="lowViews" type="number" min="0"></label>
-  <label class="row"><input id="lowRROn" type="checkbox"> 回复率 ≤ <input id="lowRR" type="number" min="0" step="0.1">%</label>
-  <label class="row"><input id="lowEROn" type="checkbox"> 互动率 ≤ <input id="lowER" type="number" min="0" step="0.1">%</label>
-  <label class="row"><input id="lowEngOn" type="checkbox"> 总互动数 ≤ <input id="lowEng" type="number" min="0"></label>
-  <label class="row">关系 <select id="lowLogic"><option value="or">文字规则 或 低数据（OR）</option><option value="and">文字规则 且 低数据（AND）</option></select></label>
+  <div class="sec" data-i18n="secLow">② 低数据自动标为水贴（默认关闭）</div>
+  <label class="row"><input id="lowViewsOn" type="checkbox"> <span data-i18n="viewsLe">曝光量 ≤</span> <input id="lowViews" type="number" min="0"></label>
+  <label class="row"><input id="lowRROn" type="checkbox"> <span data-i18n="rrLe">回复率 ≤</span> <input id="lowRR" type="number" min="0" step="0.1">%</label>
+  <label class="row"><input id="lowEROn" type="checkbox"> <span data-i18n="erLe">互动率 ≤</span> <input id="lowER" type="number" min="0" step="0.1">%</label>
+  <label class="row"><input id="lowEngOn" type="checkbox"> <span data-i18n="totalEngLe">总互动数 ≤</span> <input id="lowEng" type="number" min="0"></label>
+  <label class="row"><span data-i18n="logicLabel">关系</span> <select id="lowLogic"><option value="or" data-i18n="logicOr">文字规则 或 低数据（OR）</option><option value="and" data-i18n="logicAnd">文字规则 且 低数据（AND）</option></select></label>
 
-  <div class="sec">③ 内容类型细节</div>
-  <label class="row">图片 <select id="typePhoto" class="typeSel"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>
-  <label class="row">GIF <select id="typeGif" class="typeSel"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>
-  <label class="row">视频 <select id="typeVideo" class="typeSel"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>
-  <label class="row">引用转发 <select id="typeQuote" class="typeSel"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>
-  <div class="date-hint">「保护不删」绝不预选；「仅筛此类」只预选包含所选类型之一的回复；「不限」按文字/数据规则判定。</div>
-  <label class="row"><input id="repliesOnly" type="checkbox"> 仅限回复模式</label>
+  <div class="sec" data-i18n="secTypes">③ 内容类型细节</div>
+  <label class="row"><span data-i18n="typePhoto">图片</span> <select id="typePhoto" class="typeSel"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>
+  <label class="row"><span data-i18n="typeGif">GIF</span> <select id="typeGif" class="typeSel"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>
+  <label class="row"><span data-i18n="typeVideo">视频</span> <select id="typeVideo" class="typeSel"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>
+  <label class="row"><span data-i18n="typeQuote">引用转发</span> <select id="typeQuote" class="typeSel"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>
+  <div class="date-hint" data-i18n="typesHint">「保护不删」绝不预选；「仅筛此类」只预选包含所选类型之一的回复；「不限」按文字/数据规则判定。</div>
+  <label class="row"><input id="repliesOnly" type="checkbox"> <span data-i18n="repliesOnly">仅限回复模式</span></label>
 
-  <div class="sec">④ 慢速删（模式二）</div>
-  <label class="row">单批上限 <input id="batch" type="number" min="1" max="50"> 条</label>
-  <label class="row">随机间隔 <input id="minDelay" type="number" min="3"> ～ <input id="maxDelay" type="number" min="3"> 秒</label>
+  <div class="sec" data-i18n="secSlow">④ 慢速删（模式二）</div>
+  <label class="row"><span data-i18n="batchLimit">单批上限</span> <input id="batch" type="number" min="1" max="50"> <span data-i18n="batchUnit">条</span></label>
+  <label class="row"><span data-i18n="randomDelay">随机间隔</span> <input id="minDelay" type="number" min="3"> ～ <input id="maxDelay" type="number" min="3"> <span data-i18n="secUnit">秒</span></label>
 
   <div class="btns">
-    <button id="save" class="primary">保存</button>
-    <button id="reset">恢复默认</button>
+    <button id="save" class="primary" data-i18n="save">保存</button>
+    <button id="reset" data-i18n="reset">恢复默认</button>
   </div>
   <div id="status" class="status"></div>
+
+  <div class="author-footer">
+    <span data-i18n="authorPre">好用么？关注 </span><a href="https://x.com/CuiBono_pinap" target="_blank" rel="noopener noreferrer">@CuiBono_pinap</a><span data-i18n="authorPost">，获取最新版本</span>
+  </div>
+
   <script src="rules.js"></script>
   <script src="popup.js"></script>
 </body>

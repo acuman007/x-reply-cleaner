@@ -1,4 +1,5 @@
 // content.js — X 灌水回复筛查
+// v1.3.2：勾选条不再插入横向作者行；同时兼容旧版 X 网页（data-testid）与 2026 年 11–12 月灰度的新版 x-web 网页（几乎没有 data-testid）。
 // v1.2.0：识别自己的疑似灌水回复 → 按文字 / 日期 / 曝光 / 回复率 / 互动率 / 内容类型预勾选 → 汇总清单与一键勾选。
 // 删除只通过两种人工可控模式、走 X 页面正常点击：
 //   模式一「一步到确认框」：打开菜单并点「删除」，停在 X 原生红色确认框前，绝不自动点确认；
@@ -32,7 +33,43 @@
     toast: '[data-testid="toast"]',
     switcher: '[data-testid="SideNav_AccountSwitcher_Button"]',
     quote: '[data-testid="quoteTweet"]',
+    // v1.3.2 新版 x-web
+    likeNew: '[data-engagement-action="like"]',
+    replyNew: '[data-engagement-action="reply"]',
+    retweetNew: '[data-engagement-action="retweet"]',
+    bookmarkNew: '[data-engagement-action="bookmark"]',
+    viewsNew: '[data-engagement-action="generic"]',
+    textNew: 'div.whitespace-pre-wrap[dir="auto"], div[dir="auto"].whitespace-pre-wrap, div[lang].whitespace-pre-wrap',
+    embedded: '[data-slot="embedded-tweet-frame"]',
+    composer: 'form, [data-composer]',
   };
+
+  // ---------- v1.3.2：新旧 DOM 通用判断 ----------
+  // 元素所属的最近 <article>（新旧版都用裸 article 判断，不再依赖 data-testid="tweet"）
+  function ownerArticle(el) {
+    return el && el.closest ? el.closest("article") : null;
+  }
+  // 详情页回复框 <form><div data-composer="v1"> 可能嵌在 <article> 里，以及插件自己的勾选条，一律忽略
+  function inIgnoredZone(el) {
+    return !!(el && el.closest && el.closest("form, [data-composer], .xrc-bar, #xrc-panel"));
+  }
+  // 顶层推文 article：不是嵌套的引用帖 article，不在引用框里，也不在回复框里
+  function isTopLevelArticle(a) {
+    if (!a || a.tagName !== "ARTICLE") return false;
+    const parentArt = a.parentElement && a.parentElement.closest("article");
+    if (parentArt) return false;
+    if (a.closest(SEL.embedded)) return false;
+    if (a.closest(SEL.composer)) return false;
+    return true;
+  }
+  // 统一的推文发现：旧版 article[data-testid="tweet"] 与新版裸 <article> 都包含在内，去重、保持文档顺序
+  function findTweetArticles() {
+    const out = [];
+    for (const a of document.querySelectorAll("article")) {
+      if (isTopLevelArticle(a)) out.push(a);
+    }
+    return out;
+  }
 
   let settings = R.mergeSettings(null);
   // tweetId -> { checked, manual, flagged, reasons, protectedBy, date, outOfDateRange, deleted, order }
@@ -42,6 +79,400 @@
   let scanTimer = null;
   let ui = null;
   let detectedHandle = "";
+
+  // ---------- v1.3.0：中/英双语词典与温和引导 ----------
+  const I18N = {
+    zh: {
+      capsule: "🧹 灌水筛查",
+      capsuleTitle: "展开 X 灌水回复筛查",
+      panelTitle: "X 灌水回复筛查",
+      langBtn: "EN",
+      langTitle: "Switch to English",
+      settingsTitle: "规则设置",
+      collapseTitle: "最小化折叠",
+      exitTitle: "退出插件（彻底关闭浮窗并清掉勾选条；下次点浏览器工具栏图标可重新开启）",
+      followPre: "好用么？关注 ",
+      followPost: "，获取最新版本",
+      followBtn: "关注",
+      followDismiss: "不再提示",
+      notOnReplies: "当前不在「回复」页：",
+      gotoReplies: "去我的回复页",
+      targetLabel: "目标账号：",
+      handlePlaceholder: "@自动识别",
+      dateRange: "日期范围（本地时间）",
+      clearDates: "清空日期",
+      startDate: "开始日期",
+      endDate: "结束日期",
+      dateJump: "按日期直达",
+      dateJumpTitle: "跳到 X 搜索页，直接列出这段日期内你的全部回复",
+      searchWindow: "搜索窗口",
+      win0: "整段（默认）",
+      win1: "1 天（从起始日）",
+      win3: "3 天（从起始日）",
+      win7: "7 天（从起始日）",
+      prevChunk: "← 上一段",
+      nextChunk: "下一段 →",
+      quickJump: "快捷直达",
+      d7: "7天前", d15: "15天前", d30: "30天前", d60: "60天前", d90: "90天前",
+      datesHint: "「按日期直达」会打开 X 搜索；选 1/3/7 天窗口后会先直达起始日期，再用「下一段 →」往后逐段清。",
+      statFlagged: "筛出疑似",
+      statChecked: "剩余已勾选",
+      statDeleted: "本次已删除",
+      selectFlagged: "全选疑似水贴",
+      clearChecked: "清空勾选",
+      selectPage: "全选本页回复",
+      listToggleOpen: "水贴汇总清单 ▴",
+      listToggleClosed: "水贴汇总清单 ▾",
+      listHead: "汇总清单（疑似水贴 + 已勾选）",
+      mode1Btn: "一步到确认框（下一条）",
+      mode1Title: "定位下一条已勾选，打开 ... 菜单并点删除，停在红色确认框前由你亲自确认",
+      mode2Btn: "慢速删已勾选",
+      mode2Title: "二次确认后，按随机间隔逐条删除已勾选回复",
+      nextBtn: "定位下一条已勾选",
+      menuCurBtn: "展开该条菜单",
+      rescanBtn: "重新扫描",
+      confirmGo: "确认开始",
+      confirmCancel: "取消",
+      pauseBtn: "暂停",
+      resumeBtn: "继续",
+      stopBtn: "立即停止",
+      mainHint: "模式一停在 X 红色确认框前，由你亲自点最后的「删除」；模式二需你二次确认后才开始，随机间隔、单批上限、随时可停。插件不调用任何接口。",
+      secText: "文字水贴规则",
+      enableText: "启用文字水贴规则（纯表情/超短/模板词/重复水字）",
+      shortLimit: "过短阈值（有效字数 ≤）",
+      secProtect: "① 保护条件：满足任一条 → 绝不预选",
+      protectViewsPre: "曝光量 ≥",
+      noLimit: "不限",
+      keepSuffix: "则保留",
+      protectEngagePre: "高互动保留：点赞 ≥",
+      orRepliesGe: "或 回复 ≥",
+      totalEngGe: "总互动 ≥",
+      rrGe: "回复率 ≥",
+      orErGe: "% 或 互动率 ≥",
+      pctKeepSuffix: "% 则保留",
+      secLow: "② 低数据自动标为水贴（默认关闭）",
+      viewsLe: "曝光量 ≤",
+      rrLe: "回复率 ≤",
+      erLe: "互动率 ≤",
+      totalEngLe: "总互动数 ≤",
+      logicRow: "文字规则与低数据的关系：",
+      logicOr: "满足文字规则 或 低数据（OR）",
+      logicAnd: "同时满足文字规则 且 低数据（AND）",
+      secTypes: "③ 内容类型细节",
+      typePhoto: "图片",
+      typeGif: "GIF",
+      typeVideo: "视频",
+      typeQuote: "引用转发",
+      optProtect: "保护不删",
+      optAny: "不限",
+      optOnly: "仅筛此类",
+      typesNote: "「保护不删」：含该类型的回复绝不预选。「仅筛此类」：只预选包含所选类型之一的回复。「不限」：按文字/数据规则正常判定。",
+      repliesOnly: "仅限回复模式",
+      secSlow: "④ 慢速删（模式二）",
+      batchLimit: "单批上限",
+      batchSuffix: "条（1～50）",
+      randomDelay: "随机间隔",
+      delaySuffix: "秒（最少 3 秒）",
+      wordsTitle: "模板词库（点击 × 删除，可添加自定义词）",
+      wordPlaceholder: "添加自定义词，回车确认",
+      addWordBtn: "添加",
+      resetBtn: "恢复默认词库和设置",
+      footerPre: "好用么？关注 ",
+      footerPost: "，获取最新版本",
+      // Inline bar
+      barDelete: "待删",
+      barMenu: "展开菜单",
+      barMenuTitle: "只展开这条回复的“...”菜单，删除需你自己点击",
+      tagOutDate: "不在日期范围",
+      tagProtect: (p) => "保护：" + p,
+      tagManual: (checked) => "手动" + (checked ? "勾选" : "取消"),
+      // Flashes & status
+      flNoChecked: "没有已勾选的回复",
+      flNotVisibleAll: "已勾选的回复当前都不在页面上，请上下滚动页面让它重新加载",
+      flNotVisibleOne: "这条当前不在页面上，请滚动页面",
+      flNoCaret: "没找到这条的“...”按钮",
+      flNeedHandleGoto: "未自动识别到账号，请先在下方填写你的 @用户名",
+      flLocateFirst: "请先点「定位下一条已勾选」",
+      flNeedHandleScan: "未识别到目标账号，请在上方填写你的 @用户名",
+      flNoMatchTarget: (total, target) => "页面共 " + total + " 条推文，未匹配到 @" + target + "（可核对上方目标账号）",
+      flScannedHit: (target, own, flagged) => "已扫描 @" + target + " 共 " + own + " 条，筛出 " + flagged + " 条疑似水贴",
+      noDate: "无日期",
+      flOutDatePart: (n, cfgSpan, pageSpan) => n + " 条不在日期范围（设置 " + cfgSpan + "，本页 " + pageSpan + "）",
+      flProtPart: (n) => n + " 条命中保护条件",
+      flScannedZero: (own, parts) => "已扫描 " + own + " 条，命中 0 条" + (parts.length ? "（" + parts.join("，") + "）" : "（均未命中当前水贴规则）"),
+      flManualStop: "已手动停止",
+      flDatesCleared: "已清空日期范围",
+      winNeedStart: (d) => "请先选起始日期，点「按日期直达」会从起始日开始按 " + d + " 天切段",
+      winStatus: (span, dateTo) => "当前窗口：" + span + (dateTo ? "（截止 " + dateTo + "）" : ""),
+      flNeedHandle: "未识别到账号，请先填写你的 @用户名",
+      flAtEnd: "已经到截止日期了",
+      flAtStart: "已经在起始日期了",
+      flSelectedFlagged: (n) => "已勾选 " + n + " 条疑似水贴（可在清单里取消不想删的）",
+      flClearedChecked: "已清空勾选",
+      flSelectedPage: (n) => "已勾选本页 " + n + " 条自己的回复",
+      noText: "（无文字）",
+      notOnPageTitle: "当前不在页面上",
+      locateBtn: "定位",
+      listCount: (total, checked) => "共 " + total + " 条，已勾选 " + checked + " 条",
+      reasonStopped: "已停止",
+      reasonNotOnPage: "该条当前不在页面上",
+      reasonConfirmExists: "页面上已有确认框，请先处理它",
+      reasonNoCaret: "找不到这条的“...”按钮",
+      reasonNoDeleteItem: "没找到「删除 / Delete」菜单项",
+      reasonNoConfirm: "没出现删除确认框",
+      flMode2Running: "慢速删正在进行，请先停止",
+      flMode2RunningShort: "慢速删正在进行",
+      flHandleConfirmFirst: "请先在当前确认框里亲自点「删除」或「取消」",
+      flNotVisibleScroll: "已勾选的回复当前都不在页面上，请滚动页面",
+      flMode1Stop: (r) => "模式一停止：" + r,
+      flMode1Ready: "已停在 X 的删除确认框前：请你亲自点红色「删除」，或点「取消」。",
+      mode2ConfirmText: (total, vis, n, batch, minD, maxD) =>
+        "将慢速删除已勾选的回复：当前已勾选 " + total + " 条（页面上可见 " + vis + " 条），本批最多删 " + n +
+        " 条（单批上限 " + batch + "），每条之间随机等待 " + minD + "～" + maxD +
+        " 秒。执行中可随时暂停或立即停止；遇到菜单缺失或限流提示会自动停止。确定开始？",
+      secLeft: (s) => "（" + s + " 秒）",
+      pausedPrefix: "已暂停 · ",
+      stoppingText: "正在停止…",
+      preparingText: "准备中…",
+      batchLimitReached: (limit) => "已达到单批上限 " + limit + " 条，自动停止",
+      rateLimitDetected: (err) => "检测到限流/错误提示，已自动停止：" + err,
+      batchAllVisibleDone: "本批已处理完当前页面上所有已勾选的回复",
+      processingItem: (idx, done, limit) => "正在处理第 " + idx + " 条（本批已删 " + done + "/" + limit + "）",
+      autoStopReason: (r) => "自动停止：" + r,
+      confirmClosed: "自动停止：确认框已被关闭，请手动检查",
+      confirmNotDelete: "自动停止：确认框按钮不是「删除」，请手动检查",
+      stillOnPage: "自动停止：删除后该条仍在页面上，请手动检查",
+      waitingNext: (done, limit) => "本批已删 " + done + "/" + limit + "，等待下一条",
+      exceptionStop: (e) => "自动停止：出现异常 " + e,
+      mode2Summary: (msg, done, rem, skipped) =>
+        msg + "。本批删除 " + done + " 条，剩余已勾选 " + rem + " 条" +
+        (skipped ? "（其中 " + skipped + " 条当前不在页面上，已跳过）" : ""),
+      exitedPlugin: "已退出插件",
+      reopenedMsg: "浮窗已打开并重新扫描",
+      openedMsg: "已开启并重新扫描当前页面",
+      logicBothOff: "当前：文字规则和低数据条件都关闭，不会自动预选任何回复。",
+      logicLowOnly: "当前：只按低数据条件预选（文字规则已关闭）。",
+      logicTextOnly: "当前：只按文字规则预选（低数据条件未开启）。",
+      logicBothAnd: "当前：必须同时满足文字规则和任一低数据条件，才会预选。",
+      logicBothOr: "当前：满足文字规则，或满足任一低数据条件，就会预选。",
+      logicPriority: " 保护条件和日期范围始终优先：被保护或不在日期内的绝不预选。",
+      deleteWordTitle: "删除",
+      detectedManual: "（手动）",
+      detectedAuto: (h) => "自动识别：@" + h,
+      detectedNone: "未识别，请手动填写",
+    },
+    en: {
+      capsule: "🧹 Reply Cleaner",
+      capsuleTitle: "Expand X Reply Cleaner",
+      panelTitle: "X Reply Cleaner",
+      langBtn: "中文",
+      langTitle: "切换为中文",
+      settingsTitle: "Rules & Settings",
+      collapseTitle: "Minimize",
+      exitTitle: "Exit extension (close panel & clear marks; click toolbar icon to reopen)",
+      followPre: "Find it useful? Follow ",
+      followPost: " for the latest version",
+      followBtn: "Follow",
+      followDismiss: "Dismiss",
+      notOnReplies: "Not on Replies tab:",
+      gotoReplies: "Go to Replies",
+      targetLabel: "Handle:",
+      handlePlaceholder: "@auto-detect",
+      dateRange: "Date Range (Local Time)",
+      clearDates: "Clear",
+      startDate: "Start date",
+      endDate: "End date",
+      dateJump: "Jump by Date",
+      dateJumpTitle: "Open X Search listing all your replies in this date range",
+      searchWindow: "Window",
+      win0: "Full range",
+      win1: "1 day (from start)",
+      win3: "3 days (from start)",
+      win7: "7 days (from start)",
+      prevChunk: "← Prev",
+      nextChunk: "Next →",
+      quickJump: "Quick Jump",
+      d7: "7d ago", d15: "15d ago", d30: "30d ago", d60: "60d ago", d90: "90d ago",
+      datesHint: '"Jump by Date" opens X Search; with a 1/3/7d window, step forward with "Next →".',
+      statFlagged: "Flagged",
+      statChecked: "Checked",
+      statDeleted: "Deleted",
+      selectFlagged: "Select Suspected",
+      clearChecked: "Clear Selection",
+      selectPage: "Select Page Replies",
+      listToggleOpen: "Summary List ▴",
+      listToggleClosed: "Summary List ▾",
+      listHead: "Summary (Flagged + Checked)",
+      mode1Btn: "Step to Confirm (Next)",
+      mode1Title: "Locate next checked reply, open menu & click Delete, stop before X's red confirm dialog",
+      mode2Btn: "Slow Delete Checked",
+      mode2Title: "After confirmation, slowly delete checked replies with randomized delays",
+      nextBtn: "Locate Next Checked",
+      menuCurBtn: "Open Menu",
+      rescanBtn: "Rescan",
+      confirmGo: "Confirm & Start",
+      confirmCancel: "Cancel",
+      pauseBtn: "Pause",
+      resumeBtn: "Resume",
+      stopBtn: "Stop Now",
+      mainHint: 'Mode 1 stops before X\'s red Delete modal so you confirm manually; Mode 2 requires confirmation, uses random delays & batch limits, and stops anytime. Zero API calls.',
+      secText: "Text Filler Rules",
+      enableText: "Enable text rules (emoji-only / short / templates / repetition)",
+      shortLimit: "Short threshold (chars ≤)",
+      secProtect: "1. Protection Rules (any match → never pre-selected)",
+      protectViewsPre: "Views ≥",
+      noLimit: "None",
+      keepSuffix: "keep",
+      protectEngagePre: "High engagement: Likes ≥",
+      orRepliesGe: "or Replies ≥",
+      totalEngGe: "Total eng. ≥",
+      rrGe: "Reply rate ≥",
+      orErGe: "% or Eng. rate ≥",
+      pctKeepSuffix: "% keep",
+      secLow: "2. Flag Low Metrics as Filler (off by default)",
+      viewsLe: "Views ≤",
+      rrLe: "Reply rate ≤",
+      erLe: "Eng. rate ≤",
+      totalEngLe: "Total eng. ≤",
+      logicRow: "Combine text & low metrics:",
+      logicOr: "Text rules OR Low metrics (OR)",
+      logicAnd: "Text rules AND Low metrics (AND)",
+      secTypes: "3. Media & Content Types",
+      typePhoto: "Photo",
+      typeGif: "GIF",
+      typeVideo: "Video",
+      typeQuote: "Quote",
+      optProtect: "Protect",
+      optAny: "Any",
+      optOnly: "Only this",
+      typesNote: '"Protect": never pre-selected. "Only this": flag only matching types. "Any": follow text/metric rules.',
+      repliesOnly: "Replies-only mode",
+      secSlow: "4. Slow Delete (Mode 2)",
+      batchLimit: "Batch limit",
+      batchSuffix: "items (1–50)",
+      randomDelay: "Random delay",
+      delaySuffix: "sec (min 3s)",
+      wordsTitle: "Filler Dictionary (click × to remove, or add custom words)",
+      wordPlaceholder: "Add custom word, press Enter",
+      addWordBtn: "Add",
+      resetBtn: "Reset Defaults & Dictionary",
+      footerPre: "Find it useful? Follow ",
+      footerPost: " for the latest version",
+      // Inline bar
+      barDelete: "Delete",
+      barMenu: "Open menu",
+      barMenuTitle: 'Only opens this reply\'s "..." menu; you click Delete yourself',
+      tagOutDate: "Outside date range",
+      tagProtect: (p) => "Protected: " + p,
+      tagManual: (checked) => checked ? "Manual check" : "Manual skip",
+      // Flashes & status
+      flNoChecked: "No checked replies",
+      flNotVisibleAll: "No checked replies are visible on screen — scroll up/down to load them",
+      flNotVisibleOne: "This reply is not currently visible — please scroll",
+      flNoCaret: 'Could not find the "..." button for this reply',
+      flNeedHandleGoto: "Handle not detected — please enter your @handle below",
+      flLocateFirst: 'Click "Locate Next Checked" first',
+      flNeedHandleScan: "Target handle not detected — please enter your @handle above",
+      flNoMatchTarget: (total, target) => "Found " + total + " posts on page, none matching @" + target + " (check target handle above)",
+      flScannedHit: (target, own, flagged) => "Scanned " + own + " replies by @" + target + ", flagged " + flagged + " suspected filler",
+      noDate: "no date",
+      flOutDatePart: (n, cfgSpan, pageSpan) => n + " outside date range (set " + cfgSpan + ", page " + pageSpan + ")",
+      flProtPart: (n) => n + " protected by rules",
+      flScannedZero: (own, parts) => "Scanned " + own + " replies, 0 flagged" + (parts.length ? " (" + parts.join("; ") + ")" : " (none matched current filler rules)"),
+      flManualStop: "Stopped manually",
+      flDatesCleared: "Date range cleared",
+      winNeedStart: (d) => "Pick a start date first to step in " + d + "-day windows",
+      winStatus: (span, dateTo) => "Window: " + span + (dateTo ? " (until " + dateTo + ")" : ""),
+      flNeedHandle: "Handle not detected — please enter your @handle first",
+      flAtEnd: "Already at the end date",
+      flAtStart: "Already at the start date",
+      flSelectedFlagged: (n) => "Checked " + n + " suspected filler replies (uncheck any in the list)",
+      flClearedChecked: "Cleared all selections",
+      flSelectedPage: (n) => "Checked " + n + " of your replies on this page",
+      noText: "(no text)",
+      notOnPageTitle: "Not currently on page",
+      locateBtn: "Locate",
+      listCount: (total, checked) => total + " total, " + checked + " checked",
+      reasonStopped: "Stopped",
+      reasonNotOnPage: "Reply is not currently visible on page",
+      reasonConfirmExists: "A confirmation dialog is already open — handle it first",
+      reasonNoCaret: 'Could not find "..." button',
+      reasonNoDeleteItem: 'Could not find "Delete" menu item',
+      reasonNoConfirm: "Delete confirmation dialog did not appear",
+      flMode2Running: "Slow Delete is running — stop it first",
+      flMode2RunningShort: "Slow Delete is already running",
+      flHandleConfirmFirst: 'Please click "Delete" or "Cancel" on the open dialog first',
+      flNotVisibleScroll: "No checked replies are visible — please scroll",
+      flMode1Stop: (r) => "Mode 1 stopped: " + r,
+      flMode1Ready: 'Stopped at X\'s Delete confirmation dialog — click red "Delete" or "Cancel" yourself.',
+      mode2ConfirmText: (total, vis, n, batch, minD, maxD) =>
+        "Slow Delete checked replies: " + total + " checked (" + vis + " visible), up to " + n +
+        " this batch (limit " + batch + "), random " + minD + "–" + maxD +
+        "s delay between items. Pause/stop anytime; auto-stops on missing menu or rate limit. Start?",
+      secLeft: (s) => " (" + s + "s)",
+      pausedPrefix: "Paused · ",
+      stoppingText: "Stopping…",
+      preparingText: "Preparing…",
+      batchLimitReached: (limit) => "Reached batch limit (" + limit + "), auto-stopped",
+      rateLimitDetected: (err) => "Rate limit / error detected, auto-stopped: " + err,
+      batchAllVisibleDone: "Finished all visible checked replies on this page",
+      processingItem: (idx, done, limit) => "Processing #" + idx + " (deleted " + done + "/" + limit + ")",
+      autoStopReason: (r) => "Auto-stopped: " + r,
+      confirmClosed: "Auto-stopped: confirmation dialog was closed",
+      confirmNotDelete: 'Auto-stopped: dialog button is not "Delete"',
+      stillOnPage: "Auto-stopped: reply remained on page after delete",
+      waitingNext: (done, limit) => "Deleted " + done + "/" + limit + ", waiting for next",
+      exceptionStop: (e) => "Auto-stopped: error " + e,
+      mode2Summary: (msg, done, rem, skipped) =>
+        msg + ". Deleted " + done + " this batch, " + rem + " checked remaining" +
+        (skipped ? " (" + skipped + " off-screen skipped)" : ""),
+      exitedPlugin: "Extension exited",
+      reopenedMsg: "Panel opened and re-scanned",
+      openedMsg: "Panel opened and re-scanned current page",
+      logicBothOff: "Current: both text rules and low-metric rules are off — nothing will be auto-flagged.",
+      logicLowOnly: "Current: flagging by low metrics only (text rules off).",
+      logicTextOnly: "Current: flagging by text rules only (low metrics off).",
+      logicBothAnd: "Current: must match BOTH text rules AND any low-metric rule to be flagged.",
+      logicBothOr: "Current: flagged when matching text rules OR any low-metric rule.",
+      logicPriority: " Protection rules & date range always take priority.",
+      deleteWordTitle: "Remove",
+      detectedManual: "(manual)",
+      detectedAuto: (h) => "Auto: @" + h,
+      detectedNone: "Not detected — enter manually",
+    },
+  };
+
+  function curLang() {
+    return R.resolveLang(settings.lang);
+  }
+  function t(key, ...args) {
+    const dict = I18N[curLang()] || I18N.zh;
+    const v = dict[key];
+    return typeof v === "function" ? v(...args) : (v !== undefined ? v : key);
+  }
+  function applyLang() {
+    if (!ui) return;
+    ui.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (k) el.textContent = t(k);
+    });
+    ui.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-placeholder");
+      if (k) el.setAttribute("placeholder", t(k));
+    });
+    ui.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-title");
+      if (k) el.setAttribute("title", t(k));
+    });
+    const listBtn = ui.querySelector(".xrc-list-toggle");
+    if (listBtn) listBtn.textContent = listOpen ? t("listToggleOpen") : t("listToggleClosed");
+    const fb = ui.querySelector(".xrc-follow-banner");
+    if (fb) fb.hidden = !!settings.followBannerDismissed;
+    renderWindowControls();
+    renderSettings();
+    renderPanel();
+    if (runner.active) renderRunStatus();
+  }
 
   // ---------- 工具 ----------
   const storage = {
@@ -110,6 +541,20 @@
       const m = href.match(/^\/([A-Za-z0-9_]{1,15})$/);
       if (m) return m[1];
     }
+    // v1.3.2 新版 x-web：左侧「个人资料 / Profile」导航链接
+    for (const link of document.querySelectorAll('a[aria-label="Profile"], a[aria-label="个人资料"], a[aria-label="個人資料"], nav a[href^="/"], [role="navigation"] a[href^="/"]')) {
+      const label = link.getAttribute("aria-label") || "";
+      if (!/^(Profile|个人资料|個人資料)$/i.test(label.trim()) && !link.matches('a[aria-label="Profile"], a[aria-label="个人资料"], a[aria-label="個人資料"]')) continue;
+      const href = link.getAttribute("href") || "";
+      const m = href.match(/^\/([A-Za-z0-9_]{1,15})$/);
+      if (m && !RESERVED.has(m[1].toLowerCase())) return m[1];
+    }
+    // v1.3.2 新版 x-web：侧边栏账号按钮里显示的 @handle
+    for (const el of document.querySelectorAll('nav button, nav a, [role="navigation"] button, [role="navigation"] a, aside button, header button, button[aria-haspopup="menu"]')) {
+      if (el.closest("article, main, #xrc-panel")) continue;
+      const m = (el.textContent || "").match(/@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/);
+      if (m) return m[1];
+    }
     return "";
   }
 
@@ -145,15 +590,30 @@
     return m ? { handle: m[1], id: m[2] } : null;
   }
 
+  // 新版引用卡片：article 内部的 div[role="link"][data-href*="/status/"]（外层时间线包裹 article 的 div[role="link"] 不算）
+  function isNewQuoteLink(link, article) {
+    if (!link || !article || link === article) return false;
+    if (!article.contains(link)) return false;
+    const dh = link.getAttribute("data-href") || "";
+    return /\/status\/\d+/.test(dh);
+  }
+
   function isInsideQuoteCard(el, article) {
     if (!el || !article) return false;
+    // v1.3.2 新版：嵌套在本 article 里的引用帖 <article>，或引用框容器
+    const owner = ownerArticle(el);
+    if (owner && owner !== article && article.contains(owner)) return true;
+    const emb = el.closest && el.closest(SEL.embedded);
+    if (emb && article.contains(emb)) return true;
     const qt = el.closest(SEL.quote);
     if (qt && article.contains(qt) && qt !== article) return true;
-    const linkCard = el.closest('div[role="link"]');
-    if (linkCard && article.contains(linkCard) && linkCard !== article) {
+    let linkCard = el.closest('div[role="link"]');
+    while (linkCard && article.contains(linkCard) && linkCard !== article) {
       if (linkCard.querySelector(SEL.text) || linkCard.querySelector(SEL.userName)) {
         return true;
       }
+      if (isNewQuoteLink(linkCard, article)) return true;
+      linkCard = linkCard.parentElement && linkCard.parentElement.closest('div[role="link"]');
     }
     return false;
   }
@@ -161,13 +621,14 @@
   // 提取本条回复自身的 <time> 元素，避开嵌套引用帖里的 <time>
   function ownTimeElement(article) {
     const un = article.querySelector(SEL.userName);
-    if (un && un.closest(SEL.tweet) === article && !isInsideQuoteCard(un, article)) {
+    if (un && ownerArticle(un) === article && !isInsideQuoteCard(un, article) && !inIgnoredZone(un)) {
       const t = un.querySelector("time[datetime]") || un.querySelector("time");
-      if (t && t.closest(SEL.tweet) === article && !isInsideQuoteCard(t, article)) return t;
+      if (t && ownerArticle(t) === article && !isInsideQuoteCard(t, article)) return t;
     }
     for (const t of article.querySelectorAll("time[datetime], time")) {
-      if (t.closest(SEL.tweet) !== article) continue;
+      if (ownerArticle(t) !== article) continue;
       if (isInsideQuoteCard(t, article)) continue;
+      if (inIgnoredZone(t)) continue;
       return t;
     }
     return null;
@@ -187,7 +648,7 @@
       if (info) return info;
     }
     const un = article.querySelector(SEL.userName);
-    if (un && un.closest(SEL.tweet) === article && !isInsideQuoteCard(un, article)) {
+    if (un && ownerArticle(un) === article && !isInsideQuoteCard(un, article) && !inIgnoredZone(un)) {
       for (const link of un.querySelectorAll('a[href*="/status/"]')) {
         const info = statusInfoFromHref(link.getAttribute("href"));
         if (info) return info;
@@ -201,18 +662,80 @@
         }
       }
     }
+    // ---------- v1.3.2 新版 x-web 兜底 ----------
+    const usable = (link) => link && ownerArticle(link) !== undefined && !inIgnoredZone(link)
+      && !(ownerArticle(link) && ownerArticle(link) !== article)
+      && !isInsideQuoteCard(link, article)
+      && !(link.closest(SEL.embedded) && article.contains(link.closest(SEL.embedded)));
+    // 1) 时间线外层包裹 div[role="link"][data-href="/handle/status/id"]
+    const wrapper = article.closest("[data-href]");
+    if (wrapper && !article.contains(wrapper)) {
+      const info = statusInfoFromHref(wrapper.getAttribute("data-href"));
+      if (info && !wrapper.closest(SEL.embedded)) return info;
+    }
+    if (article.hasAttribute("data-href")) {
+      const info = statusInfoFromHref(article.getAttribute("data-href"));
+      if (info) return info;
+    }
+    // 2) 时间线里 article 旁边的隐藏链接 a[aria-hidden="true"][href*="/status/"]
+    const parent = article.parentElement;
+    if (parent) {
+      // 只看紧挨着本 article 的前后兄弟节点，避免同一个列表容器里拿到别的推文的链接
+      const sibs = [];
+      for (let n = article.previousElementSibling; n; n = n.previousElementSibling) sibs.push(n);
+      for (let n = article.nextElementSibling; n; n = n.nextElementSibling) sibs.push(n);
+      for (const sib of sibs) {
+        if (sib.tagName === "ARTICLE" || sib.querySelector("article")) continue;
+        const links = [];
+        if (sib.matches('a[aria-hidden="true"][href*="/status/"]')) links.push(sib);
+        links.push(...sib.querySelectorAll('a[aria-hidden="true"][href*="/status/"]'));
+        for (const link of links) {
+          if (inIgnoredZone(link) || link.closest(SEL.embedded)) continue;
+          const info = statusInfoFromHref(link.getAttribute("href"));
+          if (info) return info;
+        }
+      }
+    }
+    // 3) 详情页主推文等：article 内部的状态链接（排除引用帖、回复框、插件勾选条）
+    const own = [];
+    for (const link of article.querySelectorAll('a[href*="/status/"]')) {
+      if (ownerArticle(link) !== article) continue;
+      if (!usable(link)) continue;
+      const info = statusInfoFromHref(link.getAttribute("href"));
+      if (info) own.push({ link, info });
+    }
+    if (own.length) {
+      // 优先带 <time> 的链接，其次隐藏链接，再次第一个
+      const withTime = own.find((o) => o.link.querySelector("time"));
+      if (withTime) return withTime.info;
+      const hidden = own.find((o) => o.link.getAttribute("aria-hidden") === "true");
+      if (hidden) return hidden.info;
+      return own[0].info;
+    }
     return null;
   }
 
   function ownText(article) {
     // 只取属于本 article 的第一个 tweetText（排除引用帖里的文字）
     for (const el of article.querySelectorAll(SEL.text)) {
-      const owner = el.closest(SEL.tweet);
-      if (owner === article && !isInsideQuoteCard(el, article) && !el.closest('[role="link"]')) {
+      const owner = ownerArticle(el);
+      if (owner === article && !inIgnoredZone(el) && !isInsideQuoteCard(el, article) && !el.closest('[role="link"]')) {
         let t = "";
         for (const node of el.childNodes) t += nodeText(node);
         return t;
       }
+    }
+    // v1.3.2 新版 x-web：正文是 div.whitespace-pre-wrap
+    for (const el of article.querySelectorAll(SEL.textNew)) {
+      if (ownerArticle(el) !== article) continue;
+      if (inIgnoredZone(el)) continue;
+      if (isInsideQuoteCard(el, article)) continue;
+      const rl = el.closest('[role="link"]');
+      if (rl && article.contains(rl) && rl !== article) continue;
+      // 跳过嵌套在另一个候选正文里的元素
+      let t = "";
+      for (const node of el.childNodes) t += nodeText(node);
+      return t;
     }
     return "";
   }
@@ -229,7 +752,8 @@
   function ownEls(article, selector) {
     const out = [];
     for (const el of article.querySelectorAll(selector)) {
-      if (el.closest(SEL.tweet) !== article) continue;
+      if (ownerArticle(el) !== article) continue;
+      if (inIgnoredZone(el)) continue;
       if (isInsideQuoteCard(el, article)) continue;
       out.push(el);
     }
@@ -239,11 +763,20 @@
   function quoteCards(article) {
     const cards = [];
     for (const qt of article.querySelectorAll(SEL.quote)) {
-      if (qt.closest(SEL.tweet) === article) cards.push(qt);
+      if (ownerArticle(qt) === article && !inIgnoredZone(qt)) cards.push(qt);
     }
     for (const link of article.querySelectorAll('div[role="link"]')) {
-      if (link.closest(SEL.tweet) !== article) continue;
+      if (ownerArticle(link) !== article) continue;
+      if (inIgnoredZone(link)) continue;
       if (link.querySelector(SEL.text) || link.querySelector(SEL.userName) || link.querySelector(SEL.photo)) cards.push(link);
+      else if (isNewQuoteLink(link, article) && !isInsideQuoteCard(link.parentElement, article)) cards.push(link);
+    }
+    // v1.3.2 新版：嵌套引用帖 <article> 与引用框
+    for (const nested of article.querySelectorAll("article")) {
+      if (nested !== article && !inIgnoredZone(nested)) cards.push(nested);
+    }
+    for (const emb of article.querySelectorAll(SEL.embedded)) {
+      if (!inIgnoredZone(emb) && !emb.parentElement.closest("article article")) cards.push(emb);
     }
     return cards;
   }
@@ -284,6 +817,23 @@
       else res.hasVideo = true;
     }
     // 没有 video 元素但有 GIF 徽章的 tweetPhoto 已在上面处理
+
+    // v1.3.2 新版 x-web 媒体
+    const seenImg = new Set();
+    for (const img of ownEls(article, 'a[data-engagement-action="media"] img, img[src*="pbs.twimg.com/media/"], img[src*="tweet_video_thumb"]')) {
+      if (seenImg.has(img)) continue;
+      seenImg.add(img);
+      const src = img.getAttribute("src") || "";
+      if (/profile_images|\/emoji\//i.test(src)) continue;
+      const holder = img.closest('a[data-engagement-action="media"]') || img.parentElement || img;
+      if (/tweet_video_thumb/.test(src) || isGifContainer(img) || (holder !== article && isGifContainer(holder))) res.hasGif = true;
+      else res.hasPhoto = true;
+    }
+    for (const v of ownEls(article, '[aria-label="Video"]')) {
+      if (v.tagName === "VIDEO") continue; // 已在上面按 video 处理
+      if (isGifContainer(v)) res.hasGif = true;
+      else res.hasVideo = true;
+    }
     return res;
   }
 
@@ -309,7 +859,7 @@
 
   // 曝光量：a[href*="/analytics"] 或 aria-label 含 views / 次查看 / 浏览；页面未显示则返回 null
   function viewsFrom(article) {
-    const cands = ownEls(article, 'a[href*="/analytics"], [aria-label*="view" i], [aria-label*="次查看"], [aria-label*="次檢視"], [aria-label*="浏览"], [aria-label*="瀏覽"]');
+    const cands = ownEls(article, 'a[href*="/analytics"], ' + SEL.viewsNew + ', [aria-label*="view" i], [aria-label*="次查看"], [aria-label*="次檢視"], [aria-label*="浏览"], [aria-label*="瀏覽"]');
     for (const el of cands) {
       const label = el.getAttribute("aria-label") || "";
       if (label) {
@@ -355,7 +905,7 @@
       ensurePanelMounted();
       detectedHandle = detectHandle() || detectedHandle;
       const target = targetHandle();
-      const articles = document.querySelectorAll(SEL.tweet);
+      const articles = findTweetArticles();
       for (const article of articles) {
         processArticle(article, target);
       }
@@ -380,10 +930,10 @@
       hasGif: mt.hasGif,
       hasVideo: mt.hasVideo,
       hasQuote: mt.hasQuote,
-      likes: countFrom(article, SEL.like),
-      replies: countFrom(article, SEL.reply),
-      retweets: countFrom(article, SEL.retweet),
-      bookmarks: countFrom(article, SEL.bookmark),
+      likes: countFrom(article, SEL.like + ", " + SEL.likeNew),
+      replies: countFrom(article, SEL.reply + ", " + SEL.replyNew),
+      retweets: countFrom(article, SEL.retweet + ", " + SEL.retweetNew),
+      bookmarks: countFrom(article, SEL.bookmark + ", " + SEL.bookmarkNew),
       views: viewsFrom(article),
       isReply: isReplyTweet(article),
       onWithReplies: onWithReplies(),
@@ -445,7 +995,8 @@
         renderPanel();
       });
       const cbText = document.createElement("span");
-      cbText.textContent = "待删";
+      cbText.className = "xrc-cb-text";
+      cbText.textContent = t("barDelete");
       label.appendChild(cb);
       label.appendChild(cbText);
       bar.appendChild(label);
@@ -457,8 +1008,8 @@
       const menuBtn = document.createElement("button");
       menuBtn.type = "button";
       menuBtn.className = "xrc-btn xrc-menu-btn";
-      menuBtn.textContent = "展开菜单";
-      menuBtn.title = "只展开这条回复的“...”菜单，删除需你自己点击";
+      menuBtn.textContent = t("barMenu");
+      menuBtn.title = t("barMenuTitle");
       menuBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -466,25 +1017,99 @@
       });
       bar.appendChild(menuBtn);
 
-      const anchor = article.querySelector(SEL.userName);
-      const host = (anchor && anchor.closest(SEL.tweet) === article && anchor.parentElement) || article;
-      if (host === article) article.appendChild(bar);
-      else host.insertBefore(bar, anchor.nextSibling);
+      mountBar(article, bar);
     }
+    if (bar.parentElement && isHorizontalFlex(bar.parentElement)) mountBar(article, bar);
     const cb = bar.querySelector(".xrc-cb");
     if (cb && cb.checked !== st.checked) cb.checked = st.checked;
+    const cbTextEl = bar.querySelector(".xrc-cb-text");
+    if (cbTextEl) cbTextEl.textContent = t("barDelete");
+    const menuBtnEl = bar.querySelector(".xrc-menu-btn");
+    if (menuBtnEl) { menuBtnEl.textContent = t("barMenu"); menuBtnEl.title = t("barMenuTitle"); }
+    const lang = curLang();
     const tags = bar.querySelector(".xrc-tags");
     const html = [];
     if (st.date) html.push('<span class="xrc-tag xrc-tag-date">' + escapeHtml(st.date) + "</span>");
-    for (const b of R.typeBadges(st.metrics)) html.push('<span class="xrc-tag xrc-tag-type">' + escapeHtml(b) + "</span>");
-    if (st.metrics) html.push('<span class="xrc-tag xrc-tag-metrics">' + escapeHtml(R.metricsSummary(st.metrics)) + "</span>");
-    if (st.outOfDateRange) html.push('<span class="xrc-tag xrc-tag-outdate">不在日期范围</span>');
+    for (const b of R.typeBadges(st.metrics, lang)) html.push('<span class="xrc-tag xrc-tag-type">' + escapeHtml(b) + "</span>");
+    if (st.metrics) html.push('<span class="xrc-tag xrc-tag-metrics">' + escapeHtml(R.metricsSummary(st.metrics, lang)) + "</span>");
+    if (st.outOfDateRange) html.push('<span class="xrc-tag xrc-tag-outdate">' + escapeHtml(t("tagOutDate")) + "</span>");
     for (const r of st.reasons) html.push('<span class="xrc-tag xrc-tag-hit">' + escapeHtml(r) + "</span>");
-    for (const p of st.protectedBy) html.push('<span class="xrc-tag xrc-tag-protect">保护：' + escapeHtml(p) + "</span>");
-    if (st.manual) html.push('<span class="xrc-tag xrc-tag-manual">手动' + (st.checked ? "勾选" : "取消") + "</span>");
+    for (const p of st.protectedBy) html.push('<span class="xrc-tag xrc-tag-protect">' + escapeHtml(t("tagProtect", p)) + "</span>");
+    if (st.manual) html.push('<span class="xrc-tag xrc-tag-manual">' + escapeHtml(t("tagManual", st.checked)) + "</span>");
     const next = html.join("");
     if (tags && tags.innerHTML !== next) tags.innerHTML = next;
     updateArticleClasses(article, st);
+  }
+
+  // v1.3.2：横向 flex 行（作者名 + @handle + 时间 + 「…」同一行）里不能插入勾选条，
+  // 否则会把 @handle 挤成省略号，并把勾选条挤成多行高框。
+  function isHorizontalFlex(el) {
+    if (!el || el.nodeType !== 1) return false;
+    let cs;
+    try { cs = getComputedStyle(el); } catch (_) { return false; }
+    const d = cs.display;
+    if (d !== "flex" && d !== "inline-flex") return false;
+    const dir = cs.flexDirection || "row";
+    return dir === "row" || dir === "row-reverse";
+  }
+
+  // 从作者锚点向上走，直到父级不再是横向 flex，返回「整行作者头部」这个节点。
+  // 勾选条插在它后面，成为纵向内容列里的全宽兄弟节点（作者行与 Replying to / 正文之间）。
+  function barInsertAfter(article) {
+    const anchor = barAnchor(article);
+    if (!anchor || !article.contains(anchor)) return null;
+    let node = anchor;
+    let guard = 0;
+    while (guard++ < 16) {
+      const parent = node.parentElement;
+      if (!parent || parent === article || !article.contains(parent)) break;
+      if (isInsideQuoteCard(parent, article) && parent !== anchor) break;
+      if (!isHorizontalFlex(parent)) break;
+      node = parent;
+    }
+    return node;
+  }
+
+  function mountBar(article, bar) {
+    const after = barInsertAfter(article);
+    const parent = after && after.parentElement;
+    if (after && parent && (parent === article || article.contains(parent))) {
+      if (bar.parentElement === parent && bar.previousSibling === after) return;
+      parent.insertBefore(bar, after.nextSibling);
+      return;
+    }
+    // 找不到作者行时挂到 article 顶部，保证勾选条一定能出现
+    if (bar.parentElement !== article || article.firstChild !== bar) {
+      article.insertBefore(bar, article.firstChild);
+    }
+  }
+
+  // 勾选条锚点：旧版 User-Name → 新版 .x-middot-group（作者 · 时间 行）→ 含作者链接的头部行
+  function barAnchor(article) {
+    const un = article.querySelector(SEL.userName);
+    if (un && ownerArticle(un) === article && !isInsideQuoteCard(un, article) && !inIgnoredZone(un)) return un;
+    for (const g of article.querySelectorAll(".x-middot-group")) {
+      if (ownerArticle(g) === article && !isInsideQuoteCard(g, article) && !inIgnoredZone(g)) return g;
+    }
+    const id = tweetIdentity(article);
+    if (id) {
+      const h = id.handle.toLowerCase();
+      for (const a of article.querySelectorAll('a[href^="/"]')) {
+        if (ownerArticle(a) !== article || isInsideQuoteCard(a, article) || inIgnoredZone(a)) continue;
+        const href = (a.getAttribute("href") || "").toLowerCase();
+        if (href === "/" + h || href.startsWith("/" + h + "/status/")) {
+          // 取作者行：向上找到仍在 article 内、且包含该链接的较外层行
+          let row = a;
+          while (row.parentElement && row.parentElement !== article && !row.parentElement.matches("article")
+            && row.parentElement.querySelectorAll("article").length === 0
+            && row.parentElement.children.length <= 4 && row.parentElement.parentElement !== article) {
+            row = row.parentElement;
+          }
+          return row;
+        }
+      }
+    }
+    return null;
   }
 
   function updateArticleClasses(article, st) {
@@ -497,7 +1122,7 @@
   }
 
   function findArticleById(tweetId) {
-    for (const article of document.querySelectorAll(SEL.tweet)) {
+    for (const article of findTweetArticles()) {
       const id = tweetIdentity(article);
       if (id && id.id === tweetId) return article;
     }
@@ -515,7 +1140,7 @@
   function locateNext() {
     const ids = checkedIdsInOrder();
     if (!ids.length) {
-      flash("没有已勾选的回复");
+      flash(t("flNoChecked"));
       return;
     }
     let idx = 0;
@@ -538,13 +1163,13 @@
       }
     }
     cursorId = ids[idx];
-    flash("已勾选的回复当前都不在页面上，请上下滚动页面让它重新加载");
+    flash(t("flNotVisibleAll"));
   }
 
   function locateTweet(tweetId, openMenu) {
     const article = findArticleById(tweetId);
     if (!article) {
-      flash("这条当前不在页面上，请滚动页面");
+      flash(t("flNotVisibleOne"));
       return;
     }
     cursorId = tweetId;
@@ -562,16 +1187,55 @@
       // 只点击这条回复自己的“...”按钮来展开菜单；后续删除与确认完全由用户操作。
       caret.click();
     } else if (openMenu && !caret) {
-      flash("没找到这条的“...”按钮");
+      flash(t("flNoCaret"));
     }
     renderPanel();
   }
 
+  const NEW_CARET_SEL = 'button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"], button[aria-label="More"], button[aria-label="更多"], button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label*="More" i]';
+
   function ownCaret(article) {
     for (const c of article.querySelectorAll(SEL.caret)) {
-      if (c.closest(SEL.tweet) === article && !isInsideQuoteCard(c, article)) return c;
+      if (ownerArticle(c) === article && !isInsideQuoteCard(c, article) && !inIgnoredZone(c)) return c;
     }
-    return null;
+    // v1.3.2 新版 x-web：没有 data-testid="caret"，用 aria-haspopup / aria-label 找「更多」按钮
+    const cands = [];
+    for (const c of article.querySelectorAll(NEW_CARET_SEL)) {
+      if (ownerArticle(c) !== article) continue;
+      if (isInsideQuoteCard(c, article) || inIgnoredZone(c)) continue;
+      if (c.hasAttribute("data-engagement-action") || c.closest("[data-engagement-action]")) continue;
+      const label = (c.getAttribute("aria-label") || "").trim();
+      // aria-haspopup 的按钮若带明显的互动含义则跳过
+      if (label && !/more|更多/i.test(label) && c.getAttribute("aria-haspopup") === "menu" && /share|分享|grok|书签|bookmark/i.test(label)) continue;
+      cands.push(c);
+    }
+    if (!cands.length) return null;
+    const labeled = cands.filter((c) => /more|更多/i.test(c.getAttribute("aria-label") || ""));
+    const pool = labeled.length ? labeled : cands;
+    // 优先作者行（.x-middot-group 所在的头部）里的那个
+    const mid = Array.from(article.querySelectorAll(".x-middot-group")).find((g) => ownerArticle(g) === article && !isInsideQuoteCard(g, article));
+    if (mid) {
+      let header = mid;
+      for (let k = 0; k < 3 && header.parentElement && header.parentElement !== article; k++) {
+        header = header.parentElement;
+        const hit = pool.find((c) => header.contains(c));
+        if (hit) return hit;
+      }
+    }
+    return pool[0];
+  }
+
+  // 事件目标是否落在某条推文自己的「...」按钮上（新旧版）
+  function caretFromEvent(t) {
+    const classic = t.closest(SEL.caret);
+    if (classic) return classic;
+    const btn = t.closest('button, [role="button"]');
+    if (!btn || btn.closest(".xrc-bar, #xrc-panel")) return null;
+    const art = ownerArticle(btn);
+    if (!art) return null;
+    const top = isTopLevelArticle(art) ? art : art.closest("article");
+    const own = ownCaret(art);
+    return own === btn ? btn : null;
   }
 
   // ---------- 手动删除检测 ----------
@@ -583,14 +1247,14 @@
   document.addEventListener("click", (e) => {
     const t = e.target;
     if (!(t instanceof Element)) return;
-    const caret = t.closest(SEL.caret);
+    const caret = caretFromEvent(t);
     if (caret) {
-      const art = caret.closest(SEL.tweet);
+      const art = ownerArticle(caret);
       const id = art && tweetIdentity(art);
       if (id) lastMenuTweetId = id.id;
       return;
     }
-    const confirm = t.closest('[data-testid="confirmationSheetConfirm"]');
+    const confirm = confirmFromEvent(t);
     if (confirm && (pendingConfirmId || lastMenuTweetId)) {
       if (pendingConfirmId) lastMenuTweetId = pendingConfirmId;
       pendingConfirmId = null;
@@ -642,88 +1306,94 @@
     root.id = "xrc-panel";
     root.className = "xrc-panel";
     root.innerHTML = [
-      '<button type="button" class="xrc-capsule" title="展开 X 灌水回复筛查">🧹 灌水筛查 <span class="xrc-cap-count">0</span></button>',
+      '<button type="button" class="xrc-capsule" data-i18n-title="capsuleTitle" title="展开 X 灌水回复筛查"><span data-i18n="capsule">🧹 灌水筛查</span> <span class="xrc-cap-count">0</span></button>',
       '<div class="xrc-body">',
-      '  <div class="xrc-head"><span class="xrc-title">X 灌水回复筛查 <small>v1.2.7</small></span>',
-      '    <span class="xrc-head-btns"><button type="button" class="xrc-icon-btn xrc-settings-toggle" title="规则设置">⚙</button>',
-      '    <button type="button" class="xrc-icon-btn xrc-collapse" title="最小化折叠">—</button>',
-      '    <button type="button" class="xrc-icon-btn xrc-exit" title="退出插件（彻底关闭浮窗并清掉勾选条；下次点浏览器工具栏图标可重新开启）">×</button></span></div>',
+      '  <div class="xrc-head"><span class="xrc-title"><span data-i18n="panelTitle">X 灌水回复筛查</span> <small>v1.3.2</small></span>',
+      '    <span class="xrc-head-btns"><button type="button" class="xrc-icon-btn xrc-lang-btn" data-i18n="langBtn" data-i18n-title="langTitle" title="Switch to English">EN</button>',
+      '    <button type="button" class="xrc-icon-btn xrc-settings-toggle" data-i18n-title="settingsTitle" title="规则设置">⚙</button>',
+      '    <button type="button" class="xrc-icon-btn xrc-collapse" data-i18n-title="collapseTitle" title="最小化折叠">—</button>',
+      '    <button type="button" class="xrc-icon-btn xrc-exit" data-i18n-title="exitTitle" title="退出插件">×</button></span></div>',
+      '  <div class="xrc-follow-banner"' + (settings.followBannerDismissed ? " hidden" : "") + '>',
+      '    <div class="xrc-follow-text"><span data-i18n="followPre">好用么？关注 </span><a class="xrc-follow-link" href="https://x.com/CuiBono_pinap" target="_blank" rel="noopener noreferrer">@CuiBono_pinap</a><span data-i18n="followPost">，获取最新版本</span></div>',
+      '    <div class="xrc-follow-btns"><button type="button" class="xrc-btn xrc-primary xrc-follow-go" data-i18n="followBtn">关注</button><button type="button" class="xrc-btn xrc-follow-dismiss" data-i18n="followDismiss">不再提示</button></div>',
+      '  </div>',
       '  <div class="xrc-goto-wrap" hidden>',
-      '    <span>当前不在「回复」页：</span>',
-      '    <button type="button" class="xrc-btn xrc-primary xrc-goto-replies">去我的回复页</button>',
+      '    <span data-i18n="notOnReplies">当前不在「回复」页：</span>',
+      '    <button type="button" class="xrc-btn xrc-primary xrc-goto-replies" data-i18n="gotoReplies">去我的回复页</button>',
       "  </div>",
-      '  <div class="xrc-target">目标账号：<input type="text" class="xrc-handle" placeholder="@自动识别" spellcheck="false"><span class="xrc-detected"></span></div>',
+      '  <div class="xrc-target"><span data-i18n="targetLabel">目标账号：</span><input type="text" class="xrc-handle" data-i18n-placeholder="handlePlaceholder" placeholder="@自动识别" spellcheck="false"><span class="xrc-detected"></span></div>',
       '  <div class="xrc-dates">',
-      '    <div class="xrc-dates-head"><span>日期范围（本地时间）</span><button type="button" class="xrc-btn xrc-date-clear">清空日期</button></div>',
-      '    <div class="xrc-dates-inputs"><input type="date" class="xrc-date-from" title="开始日期"><span>～</span><input type="date" class="xrc-date-to" title="结束日期"><button type="button" class="xrc-btn xrc-primary xrc-date-jump" title="跳到 X 搜索页，直接列出这段日期内你的全部回复">按日期直达</button></div>',
-      '    <div class="xrc-window-row"><span>搜索窗口</span><select class="xrc-search-window"><option value="0">整段（默认）</option><option value="1">1 天（从起始日）</option><option value="3">3 天（从起始日）</option><option value="7">7 天（从起始日）</option></select><button type="button" class="xrc-btn xrc-chunk-prev" hidden>← 上一段</button><button type="button" class="xrc-btn xrc-chunk-next" hidden>下一段 →</button></div>',
+      '    <div class="xrc-dates-head"><span data-i18n="dateRange">日期范围（本地时间）</span><button type="button" class="xrc-btn xrc-date-clear" data-i18n="clearDates">清空日期</button></div>',
+      '    <div class="xrc-dates-inputs"><input type="date" class="xrc-date-from" data-i18n-title="startDate" title="开始日期"><span>～</span><input type="date" class="xrc-date-to" data-i18n-title="endDate" title="结束日期"><button type="button" class="xrc-btn xrc-primary xrc-date-jump" data-i18n="dateJump" data-i18n-title="dateJumpTitle" title="跳到 X 搜索页">按日期直达</button></div>',
+      '    <div class="xrc-window-row"><span data-i18n="searchWindow">搜索窗口</span><select class="xrc-search-window"><option value="0" data-i18n="win0">整段（默认）</option><option value="1" data-i18n="win1">1 天（从起始日）</option><option value="3" data-i18n="win3">3 天（从起始日）</option><option value="7" data-i18n="win7">7 天（从起始日）</option></select><button type="button" class="xrc-btn xrc-chunk-prev" data-i18n="prevChunk" hidden>← 上一段</button><button type="button" class="xrc-btn xrc-chunk-next" data-i18n="nextChunk" hidden>下一段 →</button></div>',
       '    <div class="xrc-window-status" hidden></div>',
-      '    <div class="xrc-quick-row"><span>快捷直达</span><button type="button" class="xrc-btn xrc-quick-day" data-days="7">7天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="15">15天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="30">30天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="60">60天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="90">90天前</button></div>',
-      '    <div class="xrc-dates-hint">「按日期直达」会打开 X 搜索；选 1/3/7 天窗口后会先直达起始日期，再用「下一段 →」往后逐段清。</div>',
+      '    <div class="xrc-quick-row"><span data-i18n="quickJump">快捷直达</span><button type="button" class="xrc-btn xrc-quick-day" data-days="7" data-i18n="d7">7天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="15" data-i18n="d15">15天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="30" data-i18n="d30">30天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="60" data-i18n="d60">60天前</button><button type="button" class="xrc-btn xrc-quick-day" data-days="90" data-i18n="d90">90天前</button></div>',
+      '    <div class="xrc-dates-hint" data-i18n="datesHint">「按日期直达」会打开 X 搜索；选 1/3/7 天窗口后会先直达起始日期，再用「下一段 →」往后逐段清。</div>',
       "  </div>",
       '  <div class="xrc-stats">',
-      '    <div><b class="xrc-n-flagged">0</b><span>筛出疑似</span></div>',
-      '    <div><b class="xrc-n-checked">0</b><span>剩余已勾选</span></div>',
-      '    <div><b class="xrc-n-deleted">0</b><span>本次已删除</span></div>',
+      '    <div><b class="xrc-n-flagged">0</b><span data-i18n="statFlagged">筛出疑似</span></div>',
+      '    <div><b class="xrc-n-checked">0</b><span data-i18n="statChecked">剩余已勾选</span></div>',
+      '    <div><b class="xrc-n-deleted">0</b><span data-i18n="statDeleted">本次已删除</span></div>',
       "  </div>",
       '  <div class="xrc-select-actions">',
-      '    <button type="button" class="xrc-btn xrc-primary xrc-select-flagged">全选疑似水贴</button>',
-      '    <button type="button" class="xrc-btn xrc-clear-checked">清空勾选</button>',
-      '    <button type="button" class="xrc-btn xrc-select-page">全选本页回复</button>',
+      '    <button type="button" class="xrc-btn xrc-primary xrc-select-flagged" data-i18n="selectFlagged">全选疑似水贴</button>',
+      '    <button type="button" class="xrc-btn xrc-clear-checked" data-i18n="clearChecked">清空勾选</button>',
+      '    <button type="button" class="xrc-btn xrc-select-page" data-i18n="selectPage">全选本页回复</button>',
       '    <button type="button" class="xrc-btn xrc-list-toggle">水贴汇总清单 ▾</button>',
       "  </div>",
       '  <div class="xrc-list-wrap" hidden>',
-      '    <div class="xrc-list-head">汇总清单（疑似水贴 + 已勾选）<span class="xrc-list-count"></span></div>',
+      '    <div class="xrc-list-head"><span data-i18n="listHead">汇总清单（疑似水贴 + 已勾选）</span><span class="xrc-list-count"></span></div>',
       '    <div class="xrc-list"></div>',
       "  </div>",
       '  <div class="xrc-actions">',
-      '    <button type="button" class="xrc-btn xrc-primary xrc-mode1" title="定位下一条已勾选，打开 ... 菜单并点删除，停在红色确认框前由你亲自确认">一步到确认框（下一条）</button>',
-      '    <button type="button" class="xrc-btn xrc-danger-outline xrc-mode2" title="二次确认后，按随机间隔逐条删除已勾选回复">慢速删已勾选</button>',
-      '    <button type="button" class="xrc-btn xrc-next">定位下一条已勾选</button>',
-      '    <button type="button" class="xrc-btn xrc-menu-cur">展开该条菜单</button>',
-      '    <button type="button" class="xrc-btn xrc-rescan">重新扫描</button>',
+      '    <button type="button" class="xrc-btn xrc-primary xrc-mode1" data-i18n="mode1Btn" data-i18n-title="mode1Title">一步到确认框（下一条）</button>',
+      '    <button type="button" class="xrc-btn xrc-danger-outline xrc-mode2" data-i18n="mode2Btn" data-i18n-title="mode2Title">慢速删已勾选</button>',
+      '    <button type="button" class="xrc-btn xrc-next" data-i18n="nextBtn">定位下一条已勾选</button>',
+      '    <button type="button" class="xrc-btn xrc-menu-cur" data-i18n="menuCurBtn">展开该条菜单</button>',
+      '    <button type="button" class="xrc-btn xrc-rescan" data-i18n="rescanBtn">重新扫描</button>',
       "  </div>",
       '  <div class="xrc-confirm" hidden>',
       '    <div class="xrc-confirm-text"></div>',
-      '    <div class="xrc-confirm-btns"><button type="button" class="xrc-btn xrc-danger xrc-confirm-go">确认开始</button><button type="button" class="xrc-btn xrc-confirm-cancel">取消</button></div>',
+      '    <div class="xrc-confirm-btns"><button type="button" class="xrc-btn xrc-danger xrc-confirm-go" data-i18n="confirmGo">确认开始</button><button type="button" class="xrc-btn xrc-confirm-cancel" data-i18n="confirmCancel">取消</button></div>',
       "  </div>",
       '  <div class="xrc-run" hidden>',
       '    <div class="xrc-run-status"></div>',
-      '    <div class="xrc-run-btns"><button type="button" class="xrc-btn xrc-run-pause">暂停</button><button type="button" class="xrc-btn xrc-danger xrc-run-stop">立即停止</button></div>',
+      '    <div class="xrc-run-btns"><button type="button" class="xrc-btn xrc-run-pause" data-i18n="pauseBtn">暂停</button><button type="button" class="xrc-btn xrc-danger xrc-run-stop" data-i18n="stopBtn">立即停止</button></div>',
       "  </div>",
-      '  <div class="xrc-hint">模式一停在 X 红色确认框前，由你亲自点最后的「删除」；模式二需你二次确认后才开始，随机间隔、单批上限、随时可停。插件不调用任何接口。</div>',
+      '  <div class="xrc-hint" data-i18n="mainHint">模式一停在 X 红色确认框前，由你亲自点最后的「删除」；模式二需你二次确认后才开始，随机间隔、单批上限、随时可停。插件不调用任何接口。</div>',
       '  <div class="xrc-flash" hidden></div>',
       '  <div class="xrc-settings" hidden>',
-      '    <div class="xrc-sec-title">文字水贴规则</div>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-text-on"> 启用文字水贴规则（纯表情/超短/模板词/重复水字）</label>',
-      '    <label class="xrc-row">过短阈值（有效字数 ≤）<input type="number" min="0" max="200" class="xrc-short"></label>',
-      '    <div class="xrc-sec-title">① 保护条件：满足任一条 → 绝不预选</div>',
-      '    <label class="xrc-row">曝光量 ≥ <input type="number" min="0" class="xrc-protect-views" placeholder="不限"> 则保留</label>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-protect-engage"> 高互动保留：点赞 ≥ <input type="number" min="0" class="xrc-likes"> 或 回复 ≥ <input type="number" min="0" class="xrc-replies"></label>',
-      '    <label class="xrc-row">总互动 ≥ <input type="number" min="0" class="xrc-engage-th" placeholder="不限"> 则保留</label>',
-      '    <label class="xrc-row">回复率 ≥ <input type="number" min="0" step="0.1" class="xrc-protect-rr" placeholder="不限">% 或 互动率 ≥ <input type="number" min="0" step="0.1" class="xrc-protect-er" placeholder="不限">% 则保留</label>',
-      '    <div class="xrc-sec-title">② 低数据自动标为水贴（默认关闭）</div>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-views-on"> 曝光量 ≤ <input type="number" min="0" class="xrc-low-views"></label>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-rr-on"> 回复率 ≤ <input type="number" min="0" step="0.1" class="xrc-low-rr">%</label>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-er-on"> 互动率 ≤ <input type="number" min="0" step="0.1" class="xrc-low-er">%</label>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-eng-on"> 总互动数 ≤ <input type="number" min="0" class="xrc-low-eng"></label>',
-      '    <div class="xrc-row">文字规则与低数据的关系：<select class="xrc-low-logic"><option value="or">满足文字规则 或 低数据（OR）</option><option value="and">同时满足文字规则 且 低数据（AND）</option></select></div>',
+      '    <div class="xrc-sec-title" data-i18n="secText">文字水贴规则</div>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-text-on"> <span data-i18n="enableText">启用文字水贴规则（纯表情/超短/模板词/重复水字）</span></label>',
+      '    <label class="xrc-row"><span data-i18n="shortLimit">过短阈值（有效字数 ≤）</span><input type="number" min="0" max="200" class="xrc-short"></label>',
+      '    <div class="xrc-sec-title" data-i18n="secProtect">① 保护条件：满足任一条 → 绝不预选</div>',
+      '    <label class="xrc-row"><span data-i18n="protectViewsPre">曝光量 ≥</span> <input type="number" min="0" class="xrc-protect-views" data-i18n-placeholder="noLimit" placeholder="不限"> <span data-i18n="keepSuffix">则保留</span></label>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-protect-engage"> <span data-i18n="protectEngagePre">高互动保留：点赞 ≥</span> <input type="number" min="0" class="xrc-likes"> <span data-i18n="orRepliesGe">或 回复 ≥</span> <input type="number" min="0" class="xrc-replies"></label>',
+      '    <label class="xrc-row"><span data-i18n="totalEngGe">总互动 ≥</span> <input type="number" min="0" class="xrc-engage-th" data-i18n-placeholder="noLimit" placeholder="不限"> <span data-i18n="keepSuffix">则保留</span></label>',
+      '    <label class="xrc-row"><span data-i18n="rrGe">回复率 ≥</span> <input type="number" min="0" step="0.1" class="xrc-protect-rr" data-i18n-placeholder="noLimit" placeholder="不限"><span data-i18n="orErGe">% 或 互动率 ≥</span> <input type="number" min="0" step="0.1" class="xrc-protect-er" data-i18n-placeholder="noLimit" placeholder="不限"><span data-i18n="pctKeepSuffix">% 则保留</span></label>',
+      '    <div class="xrc-sec-title" data-i18n="secLow">② 低数据自动标为水贴（默认关闭）</div>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-views-on"> <span data-i18n="viewsLe">曝光量 ≤</span> <input type="number" min="0" class="xrc-low-views"></label>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-rr-on"> <span data-i18n="rrLe">回复率 ≤</span> <input type="number" min="0" step="0.1" class="xrc-low-rr">%</label>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-er-on"> <span data-i18n="erLe">互动率 ≤</span> <input type="number" min="0" step="0.1" class="xrc-low-er">%</label>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-low-eng-on"> <span data-i18n="totalEngLe">总互动数 ≤</span> <input type="number" min="0" class="xrc-low-eng"></label>',
+      '    <div class="xrc-row"><span data-i18n="logicRow">文字规则与低数据的关系：</span><select class="xrc-low-logic"><option value="or" data-i18n="logicOr">满足文字规则 或 低数据（OR）</option><option value="and" data-i18n="logicAnd">同时满足文字规则 且 低数据（AND）</option></select></div>',
       '    <div class="xrc-logic-note xrc-logic-text"></div>',
-      '    <div class="xrc-sec-title">③ 内容类型细节</div>',
-      '    <label class="xrc-row xrc-type-row">图片 <select class="xrc-typePhoto"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>',
-      '    <label class="xrc-row xrc-type-row">GIF <select class="xrc-typeGif"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>',
-      '    <label class="xrc-row xrc-type-row">视频 <select class="xrc-typeVideo"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>',
-      '    <label class="xrc-row xrc-type-row">引用转发 <select class="xrc-typeQuote"><option value="protect">保护不删</option><option value="any">不限</option><option value="only">仅筛此类</option></select></label>',
-      '    <div class="xrc-logic-note">「保护不删」：含该类型的回复绝不预选。「仅筛此类」：只预选包含所选类型之一的回复。「不限」：按文字/数据规则正常判定。</div>',
-      '    <label class="xrc-row"><input type="checkbox" class="xrc-replies-only"> 仅限回复模式</label>',
-      '    <div class="xrc-sec-title">④ 慢速删（模式二）</div>',
-      '    <label class="xrc-row">单批上限 <input type="number" min="1" max="50" class="xrc-batch"> 条（1～50）</label>',
-      '    <label class="xrc-row">随机间隔 <input type="number" min="3" class="xrc-min-delay"> ～ <input type="number" min="3" class="xrc-max-delay"> 秒（最少 3 秒）</label>',
-      '    <div class="xrc-words-title">模板词库（点击 × 删除，可添加自定义词）</div>',
-      '    <div class="xrc-word-add"><input type="text" class="xrc-word-input" placeholder="添加自定义词，回车确认"><button type="button" class="xrc-btn xrc-word-btn">添加</button></div>',
+      '    <div class="xrc-sec-title" data-i18n="secTypes">③ 内容类型细节</div>',
+      '    <label class="xrc-row xrc-type-row"><span data-i18n="typePhoto">图片</span> <select class="xrc-typePhoto"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>',
+      '    <label class="xrc-row xrc-type-row"><span data-i18n="typeGif">GIF</span> <select class="xrc-typeGif"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>',
+      '    <label class="xrc-row xrc-type-row"><span data-i18n="typeVideo">视频</span> <select class="xrc-typeVideo"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>',
+      '    <label class="xrc-row xrc-type-row"><span data-i18n="typeQuote">引用转发</span> <select class="xrc-typeQuote"><option value="protect" data-i18n="optProtect">保护不删</option><option value="any" data-i18n="optAny">不限</option><option value="only" data-i18n="optOnly">仅筛此类</option></select></label>',
+      '    <div class="xrc-logic-note" data-i18n="typesNote">「保护不删」：含该类型的回复绝不预选。「仅筛此类」：只预选包含所选类型之一的回复。「不限」：按文字/数据规则正常判定。</div>',
+      '    <label class="xrc-row"><input type="checkbox" class="xrc-replies-only"> <span data-i18n="repliesOnly">仅限回复模式</span></label>',
+      '    <div class="xrc-sec-title" data-i18n="secSlow">④ 慢速删（模式二）</div>',
+      '    <label class="xrc-row"><span data-i18n="batchLimit">单批上限</span> <input type="number" min="1" max="50" class="xrc-batch"> <span data-i18n="batchSuffix">条（1～50）</span></label>',
+      '    <label class="xrc-row"><span data-i18n="randomDelay">随机间隔</span> <input type="number" min="3" class="xrc-min-delay"> ～ <input type="number" min="3" class="xrc-max-delay"> <span data-i18n="delaySuffix">秒（最少 3 秒）</span></label>',
+      '    <div class="xrc-words-title" data-i18n="wordsTitle">模板词库（点击 × 删除，可添加自定义词）</div>',
+      '    <div class="xrc-word-add"><input type="text" class="xrc-word-input" data-i18n-placeholder="wordPlaceholder" placeholder="添加自定义词，回车确认"><button type="button" class="xrc-btn xrc-word-btn" data-i18n="addWordBtn">添加</button></div>',
       '    <div class="xrc-words"></div>',
-      '    <button type="button" class="xrc-btn xrc-reset">恢复默认词库和设置</button>',
+      '    <button type="button" class="xrc-btn xrc-reset" data-i18n="resetBtn">恢复默认词库和设置</button>',
       "  </div>",
+      '  <div class="xrc-footer"><span><span data-i18n="footerPre">好用么？关注 </span><a href="https://x.com/CuiBono_pinap" target="_blank" rel="noopener noreferrer">@CuiBono_pinap</a><span data-i18n="footerPost">，获取最新版本</span></span></div>',
       "</div>",
     ].join("");
 
@@ -733,6 +1403,23 @@
 
     const q = (s) => root.querySelector(s);
     q(".xrc-capsule").addEventListener("click", () => setCollapsed(false));
+    q(".xrc-lang-btn").addEventListener("click", () => {
+      settings.lang = curLang() === "zh" ? "en" : "zh";
+      saveSettings();
+      applyLang();
+      reclassify();
+    });
+    const dismissFollow = () => {
+      settings.followBannerDismissed = true;
+      saveSettings();
+      const fb = q(".xrc-follow-banner");
+      if (fb) fb.hidden = true;
+    };
+    q(".xrc-follow-go").addEventListener("click", () => {
+      window.open("https://x.com/CuiBono_pinap", "_blank", "noopener,noreferrer");
+      dismissFollow();
+    });
+    q(".xrc-follow-dismiss").addEventListener("click", dismissFollow);
     q(".xrc-collapse").addEventListener("click", () => setCollapsed(true));
     q(".xrc-exit").addEventListener("click", () => exitPlugin(true));
     q(".xrc-settings-toggle").addEventListener("click", () => {
@@ -746,13 +1433,13 @@
       if (h) {
         location.href = "/" + encodeURIComponent(h) + "/with_replies";
       } else {
-        flash("未自动识别到账号，请先在下方填写你的 @用户名");
+        flash(t("flNeedHandleGoto"));
       }
     });
     q(".xrc-next").addEventListener("click", locateNext);
     q(".xrc-menu-cur").addEventListener("click", () => {
       if (cursorId && state.get(cursorId) && !state.get(cursorId).deleted) locateTweet(cursorId, true);
-      else flash("请先点「定位下一条已勾选」");
+      else flash(t("flLocateFirst"));
     });
     q(".xrc-rescan").addEventListener("click", () => {
       detectedHandle = detectHandle() || detectedHandle;
@@ -762,7 +1449,7 @@
       clearBars();
       scan();
       const target = targetHandle();
-      const totalArticles = document.querySelectorAll(SEL.tweet).length;
+      const totalArticles = findTweetArticles().length;
       let own = 0, flagged = 0, outDate = 0, prot = 0;
       for (const s of state.values()) {
         if (s.deleted) continue;
@@ -772,23 +1459,23 @@
         else if (s.protectedBy && s.protectedBy.length) prot++;
       }
       if (!target) {
-        flash("未识别到目标账号，请在上方填写你的 @用户名");
+        flash(t("flNeedHandleScan"));
       } else if (own === 0) {
-        flash("页面共 " + totalArticles + " 条推文，未匹配到 @" + target + "（可核对上方目标账号）");
+        flash(t("flNoMatchTarget", totalArticles, target));
       } else if (flagged > 0) {
-        flash("已扫描 @" + target + " 共 " + own + " 条，筛出 " + flagged + " 条疑似水贴");
+        flash(t("flScannedHit", target, own, flagged));
       } else {
         const parts = [];
         if (outDate) {
           const dates = [];
           for (const s of state.values()) { if (!s.deleted && s.date) dates.push(s.date); }
           dates.sort();
-          const pageSpan = dates.length ? (dates[0] === dates[dates.length - 1] ? dates[0] : dates[0] + "～" + dates[dates.length - 1]) : "无日期";
-          const cfgSpan = (settings.dateFrom || "不限") + "～" + (settings.dateTo || "不限");
-          parts.push(outDate + " 条不在日期范围（设置 " + cfgSpan + "，本页 " + pageSpan + "）");
+          const pageSpan = dates.length ? (dates[0] === dates[dates.length - 1] ? dates[0] : dates[0] + "～" + dates[dates.length - 1]) : t("noDate");
+          const cfgSpan = (settings.dateFrom || t("noLimit")) + "～" + (settings.dateTo || t("noLimit"));
+          parts.push(t("flOutDatePart", outDate, cfgSpan, pageSpan));
         }
-        if (prot) parts.push(prot + " 条命中保护条件");
-        flash("已扫描 " + own + " 条，命中 0 条" + (parts.length ? "（" + parts.join("，") + "）" : "（均未命中当前水贴规则）"));
+        if (prot) parts.push(t("flProtPart", prot));
+        flash(t("flScannedZero", own, parts));
       }
     });
     q(".xrc-date-jump").addEventListener("click", () => jumpToDateSearch("start"));
@@ -814,7 +1501,7 @@
     q(".xrc-list-toggle").addEventListener("click", () => {
       listOpen = !listOpen;
       q(".xrc-list-wrap").hidden = !listOpen;
-      q(".xrc-list-toggle").textContent = listOpen ? "水贴汇总清单 ▴" : "水贴汇总清单 ▾";
+      q(".xrc-list-toggle").textContent = listOpen ? t("listToggleOpen") : t("listToggleClosed");
       renderList();
     });
     q(".xrc-list").addEventListener("change", (e) => {
@@ -832,7 +1519,7 @@
     q(".xrc-confirm-go").addEventListener("click", mode2Start);
     q(".xrc-confirm-cancel").addEventListener("click", () => { q(".xrc-confirm").hidden = true; });
     q(".xrc-run-pause").addEventListener("click", (e) => { e.stopPropagation(); mode2TogglePause(); });
-    const onStopBtn = (e) => { e.preventDefault(); e.stopPropagation(); mode2Stop("已手动停止"); };
+    const onStopBtn = (e) => { e.preventDefault(); e.stopPropagation(); mode2Stop(t("flManualStop")); };
     q(".xrc-run-stop").addEventListener("pointerdown", onStopBtn);
     q(".xrc-run-stop").addEventListener("click", onStopBtn);
 
@@ -863,7 +1550,7 @@
       saveSettings();
       renderWindowControls();
       reclassify();
-      flash("已清空日期范围");
+      flash(t("flDatesCleared"));
     });
 
     const bindNum = (sel, key) => {
@@ -953,7 +1640,7 @@
       reclassify();
     });
     q(".xrc-reset").addEventListener("click", () => {
-      const keep = { targetHandle: settings.targetHandle, panelCollapsed: settings.panelCollapsed };
+      const keep = { targetHandle: settings.targetHandle, panelCollapsed: settings.panelCollapsed, lang: settings.lang, followBannerDismissed: settings.followBannerDismissed };
       settings = R.mergeSettings(keep);
       saveSettings();
       renderSettings();
@@ -962,6 +1649,7 @@
 
     // 浮窗内的键盘事件不要触发 X 的快捷键
     root.addEventListener("keydown", (e) => e.stopPropagation());
+    applyLang();
   }
 
   // ---------- v1.2.0：一键勾选 / 汇总清单 / 日期直达 ----------
@@ -980,12 +1668,12 @@
       if (statusEl) statusEl.hidden = true;
       return;
     }
-    const win = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, settings.searchChunkStart);
+    const win = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, settings.searchChunkStart, curLang());
     if (win.error) {
       if (prevBtn) prevBtn.hidden = true;
       if (nextBtn) nextBtn.hidden = true;
       if (statusEl) {
-        statusEl.textContent = "请先选起始日期，点「按日期直达」会从起始日开始按 " + settings.searchWindowDays + " 天切段";
+        statusEl.textContent = t("winNeedStart", settings.searchWindowDays);
         statusEl.hidden = false;
       }
       return;
@@ -994,7 +1682,7 @@
     if (nextBtn) { nextBtn.hidden = false; nextBtn.disabled = !win.hasNext; }
     if (statusEl) {
       const span = win.from === win.to ? win.from : (win.from + " ～ " + win.to);
-      statusEl.textContent = "当前窗口：" + span + (settings.dateTo ? "（截止 " + settings.dateTo + "）" : "");
+      statusEl.textContent = t("winStatus", span, settings.dateTo);
       statusEl.hidden = false;
     }
   }
@@ -1002,7 +1690,7 @@
   function jumpToDaysAgo(days) {
     detectedHandle = detectHandle() || detectedHandle;
     const h = targetHandle();
-    if (!h) { flash("未识别到账号，请先填写你的 @用户名"); return; }
+    if (!h) { flash(t("flNeedHandle")); return; }
     const today = R.formatLocalDate(new Date());
     const target = R.addDays(today, -days);
     settings.dateFrom = "";
@@ -1017,25 +1705,25 @@
   function jumpToDateSearch(mode) {
     detectedHandle = detectHandle() || detectedHandle;
     const h = targetHandle();
-    if (!h) { flash("未识别到账号，请先填写你的 @用户名"); return; }
+    if (!h) { flash(t("flNeedHandle")); return; }
     if (!settings.searchWindowDays) {
       const url = R.buildDateSearchUrl(h, settings.dateFrom, settings.dateTo);
       if (url) location.href = url;
       return;
     }
-    const curWin = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, settings.searchChunkStart);
+    const curWin = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, settings.searchChunkStart, curLang());
     if (curWin.error) { flash(curWin.error); return; }
     let targetStart = curWin.from;
     if (mode === "start") {
       targetStart = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, "").from;
     } else if (mode === "next") {
-      if (!curWin.hasNext) { flash("已经到截止日期了"); return; }
+      if (!curWin.hasNext) { flash(t("flAtEnd")); return; }
       targetStart = curWin.nextStart;
     } else if (mode === "prev") {
-      if (!curWin.hasPrev) { flash("已经在起始日期了"); return; }
+      if (!curWin.hasPrev) { flash(t("flAtStart")); return; }
       targetStart = curWin.prevStart;
     }
-    const nextWin = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, targetStart);
+    const nextWin = R.computeSearchWindow(settings.dateFrom, settings.dateTo, settings.searchWindowDays, targetStart, curLang());
     settings.searchChunkStart = nextWin.from;
     renderWindowControls();
     const url = R.buildDateSearchUrl(h, nextWin.from, nextWin.to);
@@ -1066,7 +1754,7 @@
     }
     syncBarsFromState();
     renderPanel();
-    flash("已勾选 " + n + " 条疑似水贴（可在清单里取消不想删的）");
+    flash(t("flSelectedFlagged", n));
   }
 
   function clearAllChecked() {
@@ -1077,12 +1765,12 @@
     }
     syncBarsFromState();
     renderPanel();
-    flash("已清空勾选");
+    flash(t("flClearedChecked"));
   }
 
   function selectAllOnPage() {
     let n = 0;
-    for (const art of document.querySelectorAll(SEL.tweet)) {
+    for (const art of findTweetArticles()) {
       const id = tweetIdentity(art);
       if (!id) continue;
       const st = state.get(id.id);
@@ -1093,7 +1781,7 @@
     }
     syncBarsFromState();
     renderPanel();
-    flash("已勾选本页 " + n + " 条自己的回复");
+    flash(t("flSelectedPage", n));
   }
 
   function syncBarsFromState() {
@@ -1103,7 +1791,7 @@
       if (!st) continue;
       const cb = bar.querySelector(".xrc-cb");
       if (cb) cb.checked = !!st.checked;
-      const art = bar.closest(SEL.tweet);
+      const art = bar.closest("article");
       if (art) updateArticleClasses(art, st);
     }
   }
@@ -1122,24 +1810,25 @@
       .filter(([, st]) => !st.deleted && (st.flagged || st.checked))
       .sort((a, b) => a[1].order - b[1].order);
     const html = items.map(([id, st]) => {
-      const badges = R.typeBadges(st.metrics).map((b) => '<span class="xrc-tag xrc-tag-type">' + b + "</span>").join("");
+      const lang = curLang();
+      const badges = R.typeBadges(st.metrics, lang).map((b) => '<span class="xrc-tag xrc-tag-type">' + escapeHtml(b) + "</span>").join("");
       const reasons = st.reasons.map((r) => '<span class="xrc-tag xrc-tag-hit">' + escapeHtml(r) + "</span>").join("")
-        + st.protectedBy.map((r) => '<span class="xrc-tag xrc-tag-protect">保护：' + escapeHtml(r) + "</span>").join("")
-        + (st.manual ? '<span class="xrc-tag xrc-tag-manual">手动' + (st.checked ? "勾选" : "取消") + "</span>" : "");
-      const summary = plainText(st.text) || "（无文字）";
+        + st.protectedBy.map((r) => '<span class="xrc-tag xrc-tag-protect">' + escapeHtml(t("tagProtect", r)) + "</span>").join("")
+        + (st.manual ? '<span class="xrc-tag xrc-tag-manual">' + escapeHtml(t("tagManual", st.checked)) + "</span>" : "");
+      const summary = plainText(st.text) || t("noText");
       const onPage = !!findArticleById(id);
       return '<div class="xrc-list-item' + (st.checked ? " xrc-list-checked" : "") + '" data-id="' + escapeHtml(id) + '">'
         + '<input type="checkbox" class="xrc-list-cb" data-id="' + escapeHtml(id) + '"' + (st.checked ? " checked" : "") + ">"
         + '<div class="xrc-list-main"><div class="xrc-list-meta">' + (st.date ? escapeHtml(st.date) + " · " : "")
-        + escapeHtml(R.metricsSummary(st.metrics)) + " " + badges + "</div>"
+        + escapeHtml(R.metricsSummary(st.metrics, lang)) + " " + badges + "</div>"
         + '<div class="xrc-list-text">' + escapeHtml(summary.length > 60 ? summary.slice(0, 60) + "…" : summary) + "</div>"
         + '<div class="xrc-list-reasons">' + reasons + "</div></div>"
-        + '<button type="button" class="xrc-btn xrc-list-locate" data-id="' + escapeHtml(id) + '"' + (onPage ? "" : ' title="当前不在页面上"') + ">定位</button>"
+        + '<button type="button" class="xrc-btn xrc-list-locate" data-id="' + escapeHtml(id) + '"' + (onPage ? "" : ' title="' + escapeHtml(t("notOnPageTitle")) + '"') + ">" + escapeHtml(t("locateBtn")) + "</button>"
         + "</div>";
     }).join("");
     if (box.innerHTML !== html) box.innerHTML = html;
     const c = ui.querySelector(".xrc-list-count");
-    if (c) c.textContent = "共 " + items.length + " 条，已勾选 " + items.filter(([, st]) => st.checked).length + " 条";
+    if (c) c.textContent = t("listCount", items.length, items.filter(([, st]) => st.checked).length);
   }
 
   // ---------- v1.2.0：删除模式（全部走页面正常点击） ----------
@@ -1186,7 +1875,16 @@
   function closeOpenMenus() {
     // 彻底关闭 X 残留的确认弹窗 / 下拉菜单 / 遮罩层，防止页面卡死无法滚动或点击
     try {
-      const cancelBtn = document.querySelector('[data-testid="confirmationSheetCancel"]');
+      let cancelBtn = document.querySelector('[data-testid="confirmationSheetCancel"]');
+      if (!cancelBtn && confirmButton()) {
+        for (const dlg of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+          if (dlg.closest("#xrc-panel")) continue;
+          for (const b of dlg.querySelectorAll('button, [role="button"]')) {
+            if (/^(取消|Cancel)$/i.test((b.textContent || "").trim())) { cancelBtn = b; break; }
+          }
+          if (cancelBtn) break;
+        }
+      }
       if (cancelBtn) cancelBtn.click();
     } catch (e) { /* ignore */ }
     try {
@@ -1220,11 +1918,41 @@
       const t = (it.textContent || "").replace(/\s+/g, " ").trim();
       if (/^(删除|刪除|Delete)$/i.test(t)) return it;
     }
+    // v1.3.2 新版 x-web（Base UI 弹层）：菜单里的按钮 / menuitemcheckbox 等，文字必须恰好是「删除 / Delete」
+    for (const menu of document.querySelectorAll('[role="menu"]')) {
+      if (menu.closest("#xrc-panel, .xrc-bar")) continue;
+      for (const it of menu.querySelectorAll('button, [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [data-slot*="menu-item"]')) {
+        if (it.closest("#xrc-panel, .xrc-bar")) continue;
+        const t = (it.textContent || "").replace(/\s+/g, " ").trim();
+        if (/^(删除|刪除|Delete)$/i.test(t)) return it;
+      }
+    }
     return null;
   }
 
+  const DELETE_LABEL_RE = /^(删除|刪除|Delete)$/i;
   function confirmButton() {
-    return document.querySelector('[data-testid="confirmationSheetConfirm"]');
+    const classic = document.querySelector('[data-testid="confirmationSheetConfirm"]');
+    if (classic) return classic;
+    // v1.3.2 新版 x-web：确认框是 role=dialog / alertdialog，确认按钮文字恰好为「删除 / Delete」
+    for (const dlg of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+      if (dlg.closest("#xrc-panel")) continue;
+      for (const b of dlg.querySelectorAll('button, [role="button"]')) {
+        const t = (b.textContent || "").replace(/\s+/g, " ").trim();
+        if (DELETE_LABEL_RE.test(t)) return b;
+      }
+    }
+    return null;
+  }
+
+  function confirmFromEvent(t) {
+    const classic = t.closest('[data-testid="confirmationSheetConfirm"]');
+    if (classic) return classic;
+    const b = t.closest('button, [role="button"]');
+    if (!b || b.closest("#xrc-panel, .xrc-bar")) return null;
+    const dlg = b.closest('[role="dialog"], [role="alertdialog"]');
+    if (!dlg) return null;
+    return DELETE_LABEL_RE.test((b.textContent || "").replace(/\s+/g, " ").trim()) ? b : null;
   }
 
   const RATE_RE = /rate limit|too many|try again later|something went wrong|限制|稍后再试|稍後再試|出错|出錯|错误|錯誤|\berror\b/i;
@@ -1238,48 +1966,48 @@
 
   // 打开某条的 ... 菜单并点击「删除」，停在确认框前。返回 { ok, reason }
   async function openDeleteConfirm(id, shouldAbort) {
-    if (shouldAbort && shouldAbort()) return { ok: false, aborted: true, reason: "已停止" };
+    if (shouldAbort && shouldAbort()) return { ok: false, aborted: true, reason: t("reasonStopped") };
     const article = findArticleById(id);
-    if (!article) return { ok: false, reason: "该条当前不在页面上" };
-    if (confirmButton()) return { ok: false, reason: "页面上已有确认框，请先处理它" };
+    if (!article) return { ok: false, reason: t("reasonNotOnPage") };
+    if (confirmButton()) return { ok: false, reason: t("reasonConfirmExists") };
     highlight(article);
     const caret = ownCaret(article);
-    if (!caret) return { ok: false, reason: "找不到这条的“...”按钮" };
+    if (!caret) return { ok: false, reason: t("reasonNoCaret") };
     await stepPause(shouldAbort);
-    if (shouldAbort && shouldAbort()) return { ok: false, aborted: true, reason: "已停止" };
+    if (shouldAbort && shouldAbort()) return { ok: false, aborted: true, reason: t("reasonStopped") };
     caret.click();
     const item = await waitFor(findDeleteMenuItem, 3000, shouldAbort);
-    if (shouldAbort && shouldAbort()) { closeOpenMenus(); return { ok: false, aborted: true, reason: "已停止" }; }
-    if (!item) { closeOpenMenus(); return { ok: false, reason: "没找到「删除 / Delete」菜单项" }; }
+    if (shouldAbort && shouldAbort()) { closeOpenMenus(); return { ok: false, aborted: true, reason: t("reasonStopped") }; }
+    if (!item) { closeOpenMenus(); return { ok: false, reason: t("reasonNoDeleteItem") }; }
     await stepPause(shouldAbort);
-    if (shouldAbort && shouldAbort()) { closeOpenMenus(); return { ok: false, aborted: true, reason: "已停止" }; }
+    if (shouldAbort && shouldAbort()) { closeOpenMenus(); return { ok: false, aborted: true, reason: t("reasonStopped") }; }
     item.click();
     const confirm = await waitFor(confirmButton, 3000, shouldAbort);
-    if (shouldAbort && shouldAbort()) { closeOpenMenus(); return { ok: false, aborted: true, reason: "已停止" }; }
-    if (!confirm) { closeOpenMenus(); return { ok: false, reason: "没出现删除确认框" }; }
+    if (shouldAbort && shouldAbort()) { closeOpenMenus(); return { ok: false, aborted: true, reason: t("reasonStopped") }; }
+    if (!confirm) { closeOpenMenus(); return { ok: false, reason: t("reasonNoConfirm") }; }
     return { ok: true, confirm };
   }
 
   let mode1Busy = false;
   let mode1LastId = null;
   async function mode1Next() {
-    if (runner.active) { flash("慢速删正在进行，请先停止"); return; }
+    if (runner.active) { flash(t("flMode2Running")); return; }
     if (mode1Busy) return;
-    if (confirmButton()) { flash("请先在当前确认框里亲自点「删除」或「取消」"); return; }
+    if (confirmButton()) { flash(t("flHandleConfirmFirst")); return; }
     const id = nextVisibleCheckedId(mode1LastId || cursorId);
     if (!id) {
       const any = checkedIdsInOrder().length;
-      flash(any ? "已勾选的回复当前都不在页面上，请滚动页面" : "没有已勾选的回复");
+      flash(any ? t("flNotVisibleScroll") : t("flNoChecked"));
       return;
     }
     mode1Busy = true;
     try {
       const res = await openDeleteConfirm(id);
-      if (!res.ok) { flash("模式一停止：" + res.reason); return; }
+      if (!res.ok) { flash(t("flMode1Stop", res.reason)); return; }
       mode1LastId = id;
       cursorId = id;
       pendingConfirmId = id;
-      flash("已停在 X 的删除确认框前：请你亲自点红色「删除」，或点「取消」。");
+      flash(t("flMode1Ready"));
     } finally {
       mode1Busy = false;
       renderPanel();
@@ -1302,17 +2030,15 @@
   let runTicker = null;
 
   function mode2Ask() {
-    if (runner.active) { flash("慢速删正在进行"); return; }
-    if (confirmButton()) { flash("页面上已有确认框，请先处理它"); return; }
+    if (runner.active) { flash(t("flMode2RunningShort")); return; }
+    if (confirmButton()) { flash(t("reasonConfirmExists")); return; }
     const ids = checkedIdsInOrder();
-    if (!ids.length) { flash("没有已勾选的回复"); return; }
+    if (!ids.length) { flash(t("flNoChecked")); return; }
     const vis = visibleCheckedIds().length;
     const n = Math.min(settings.batchLimit, vis);
     const box = ui.querySelector(".xrc-confirm");
     ui.querySelector(".xrc-confirm-text").textContent =
-      "将慢速删除已勾选的回复：当前已勾选 " + ids.length + " 条（页面上可见 " + vis + " 条），本批最多删 " + n +
-      " 条（单批上限 " + settings.batchLimit + "），每条之间随机等待 " + settings.minDelaySec + "～" + settings.maxDelaySec +
-      " 秒。执行中可随时暂停或立即停止；遇到菜单缺失或限流提示会自动停止。确定开始？";
+      t("mode2ConfirmText", ids.length, vis, n, settings.batchLimit, settings.minDelaySec, settings.maxDelaySec);
     box.hidden = false;
   }
 
@@ -1325,15 +2051,15 @@
     if (!ui) return;
     const el = ui.querySelector(".xrc-run-status");
     if (!el) return;
-    let t = runner.statusText;
+    let txt = runner.statusText;
     if (runner.active && runner.countdownEnd) {
       const left = Math.max(0, Math.ceil((runner.countdownEnd - Date.now()) / 1000));
-      t += "（" + left + " 秒）";
+      txt += t("secLeft", left);
     }
-    if (runner.paused) t = "已暂停 · " + t;
-    el.textContent = t;
+    if (runner.paused) txt = t("pausedPrefix") + txt;
+    el.textContent = txt;
     const pb = ui.querySelector(".xrc-run-pause");
-    if (pb) pb.textContent = runner.paused ? "继续" : "暂停";
+    if (pb) pb.textContent = runner.paused ? t("resumeBtn") : t("pauseBtn");
   }
 
   // 可暂停/停止的等待；返回 false 表示被停止
@@ -1357,7 +2083,7 @@
   function mode2Stop(reason) {
     runner.stopRequested = true;
     runner.paused = false;
-    runner.stopReason = reason || "已停止";
+    runner.stopReason = reason || t("reasonStopped");
     closeOpenMenus();
     if (!runner.active) {
       if (ui) {
@@ -1366,7 +2092,7 @@
       }
       return;
     }
-    setRunStatus("正在停止…");
+    setRunStatus(t("stoppingText"));
   }
 
   async function waitArticleGone(id, timeoutMs) {
@@ -1376,7 +2102,7 @@
   async function mode2Start() {
     if (runner.active) return;
     ui.querySelector(".xrc-confirm").hidden = true;
-    if (confirmButton()) { flash("页面上已有确认框，请先处理它"); return; }
+    if (confirmButton()) { flash(t("reasonConfirmExists")); return; }
     runner.active = true;
     runner.paused = false;
     runner.stopRequested = false;
@@ -1387,7 +2113,7 @@
     ui.querySelector(".xrc-run").hidden = false;
     const runBtns = ui.querySelector(".xrc-run-btns");
     if (runBtns) runBtns.hidden = false;
-    setRunStatus("准备中…");
+    setRunStatus(t("preparingText"));
     clearInterval(runTicker);
     runTicker = setInterval(renderRunStatus, 300);
 
@@ -1395,53 +2121,53 @@
     let finishMsg = "";
     try {
       while (true) {
-        if (runner.stopRequested) { finishMsg = runner.stopReason || "已停止"; break; }
+        if (runner.stopRequested) { finishMsg = runner.stopReason || t("reasonStopped"); break; }
         if (runner.paused) { await sleep(150); continue; }
-        if (runner.deletedThisBatch >= runner.limit) { finishMsg = "已达到单批上限 " + runner.limit + " 条，自动停止"; break; }
+        if (runner.deletedThisBatch >= runner.limit) { finishMsg = t("batchLimitReached", runner.limit); break; }
         const err = detectRateOrError();
-        if (err) { finishMsg = "检测到限流/错误提示，已自动停止：" + err; break; }
+        if (err) { finishMsg = t("rateLimitDetected", err); break; }
 
         const vis = visibleCheckedIds().filter((id) => !attempted.has(id));
-        if (!vis.length) { finishMsg = "本批已处理完当前页面上所有已勾选的回复"; break; }
+        if (!vis.length) { finishMsg = t("batchAllVisibleDone"); break; }
         const id = vis[0];
         attempted.add(id);
-        setRunStatus("正在处理第 " + (runner.deletedThisBatch + 1) + " 条（本批已删 " + runner.deletedThisBatch + "/" + runner.limit + "）");
+        setRunStatus(t("processingItem", runner.deletedThisBatch + 1, runner.deletedThisBatch, runner.limit));
         const res = await openDeleteConfirm(id, () => runner.stopRequested);
-        if (res.aborted || runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || "已停止"; break; }
-        if (!res.ok) { closeOpenMenus(); finishMsg = "自动停止：" + res.reason; break; }
-        if (runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || "已停止"; break; }
+        if (res.aborted || runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || t("reasonStopped"); break; }
+        if (!res.ok) { closeOpenMenus(); finishMsg = t("autoStopReason", res.reason); break; }
+        if (runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || t("reasonStopped"); break; }
         // 暂停：在点确认框之前等待继续或停止
         while (runner.paused && !runner.stopRequested) await sleep(150);
-        if (runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || "已停止"; break; }
-        if (!document.contains(res.confirm)) { finishMsg = "自动停止：确认框已被关闭，请手动检查"; break; }
+        if (runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || t("reasonStopped"); break; }
+        if (!document.contains(res.confirm)) { finishMsg = t("confirmClosed"); break; }
         const err2 = detectRateOrError();
-        if (err2) { finishMsg = "检测到限流/错误提示，已自动停止：" + err2; break; }
+        if (err2) { finishMsg = t("rateLimitDetected", err2); break; }
         await stepPause(() => runner.stopRequested);
-        if (runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || "已停止"; break; }
+        if (runner.stopRequested) { closeOpenMenus(); finishMsg = runner.stopReason || t("reasonStopped"); break; }
         const cLabel = (res.confirm.textContent || "").trim();
-        if (!/删除|刪除|Delete/i.test(cLabel)) { finishMsg = "自动停止：确认框按钮不是「删除」，请手动检查"; break; }
+        if (!/删除|刪除|Delete/i.test(cLabel)) { finishMsg = t("confirmNotDelete"); break; }
         // 用户已二次确认开始慢速删：此处点击 X 原生确认框的「删除」
         res.confirm.click();
         const gone = await waitArticleGone(id, 6000);
         const err3 = detectRateOrError();
-        if (err3) { finishMsg = "检测到限流/错误提示，已自动停止：" + err3; break; }
-        if (!gone) { finishMsg = "自动停止：删除后该条仍在页面上，请手动检查"; break; }
+        if (err3) { finishMsg = t("rateLimitDetected", err3); break; }
+        if (!gone) { finishMsg = t("stillOnPage"); break; }
         const st = state.get(id);
         if (st) { st.deleted = true; st.checked = false; }
         runner.deletedThisBatch++;
         renderPanel();
 
-        if (runner.deletedThisBatch >= runner.limit) { finishMsg = "已达到单批上限 " + runner.limit + " 条，自动停止"; break; }
-        if (runner.stopRequested) { finishMsg = runner.stopReason || "已停止"; break; }
+        if (runner.deletedThisBatch >= runner.limit) { finishMsg = t("batchLimitReached", runner.limit); break; }
+        if (runner.stopRequested) { finishMsg = runner.stopReason || t("reasonStopped"); break; }
         const waitMs = rand(settings.minDelaySec, settings.maxDelaySec) * 1000;
         runner.countdownEnd = Date.now() + waitMs;
-        setRunStatus("本批已删 " + runner.deletedThisBatch + "/" + runner.limit + "，等待下一条");
+        setRunStatus(t("waitingNext", runner.deletedThisBatch, runner.limit));
         const cont = await interruptibleWait(waitMs);
         runner.countdownEnd = 0;
-        if (!cont) { finishMsg = runner.stopReason || "已停止"; break; }
+        if (!cont) { finishMsg = runner.stopReason || t("reasonStopped"); break; }
       }
     } catch (e) {
-      finishMsg = "自动停止：出现异常 " + (e && e.message ? e.message : e);
+      finishMsg = t("exceptionStop", e && e.message ? e.message : e);
     }
     const remaining = checkedIdsInOrder();
     const notVisible = remaining.filter((id) => !findArticleById(id)).length;
@@ -1452,8 +2178,7 @@
     closeOpenMenus();
     const rb = ui && ui.querySelector(".xrc-run-btns");
     if (rb) rb.hidden = true;
-    const summary = finishMsg + "。本批删除 " + runner.deletedThisBatch + " 条，剩余已勾选 " + remaining.length + " 条" +
-      (notVisible ? "（其中 " + notVisible + " 条当前不在页面上，已跳过）" : "");
+    const summary = t("mode2Summary", finishMsg, runner.deletedThisBatch, remaining.length, notVisible);
     setRunStatus(summary);
     flash(summary);
     setTimeout(() => { try { scan(); } catch (e) { /* ignore */ } }, 150);
@@ -1476,7 +2201,7 @@
   }
 
   function exitPlugin(persist) {
-    mode2Stop("已退出插件");
+    mode2Stop(t("exitedPlugin"));
     closeOpenMenus();
     settings.enabled = false;
     if (persist) saveSettings();
@@ -1495,7 +2220,7 @@
     if (msg) flash(msg);
   }
 
-  globalThis.__xrcEnsureOpen = () => ensurePanelOpen("浮窗已打开并重新扫描");
+  globalThis.__xrcEnsureOpen = () => ensurePanelOpen(t("reopenedMsg"));
 
   function clearBars() {
     document.querySelectorAll(".xrc-bar").forEach((b) => b.remove());
@@ -1544,12 +2269,12 @@
     const logicEl = q(".xrc-logic-text");
     if (logicEl) {
       const lowOn = settings.lowViewsEnabled || settings.lowReplyRateEnabled || settings.lowEngagementRateEnabled || settings.lowEngagementEnabled;
-      if (!settings.textRulesEnabled && !lowOn) logicEl.textContent = "当前：文字规则和低数据条件都关闭，不会自动预选任何回复。";
-      else if (!settings.textRulesEnabled) logicEl.textContent = "当前：只按低数据条件预选（文字规则已关闭）。";
-      else if (!lowOn) logicEl.textContent = "当前：只按文字规则预选（低数据条件未开启）。";
-      else if (settings.lowDataLogic === "and") logicEl.textContent = "当前：必须同时满足文字规则和任一低数据条件，才会预选。";
-      else logicEl.textContent = "当前：满足文字规则，或满足任一低数据条件，就会预选。";
-      logicEl.textContent += " 保护条件和日期范围始终优先：被保护或不在日期内的绝不预选。";
+      if (!settings.textRulesEnabled && !lowOn) logicEl.textContent = t("logicBothOff");
+      else if (!settings.textRulesEnabled) logicEl.textContent = t("logicLowOnly");
+      else if (!lowOn) logicEl.textContent = t("logicTextOnly");
+      else if (settings.lowDataLogic === "and") logicEl.textContent = t("logicBothAnd");
+      else logicEl.textContent = t("logicBothOr");
+      logicEl.textContent += t("logicPriority");
     }
     const df = q(".xrc-date-from");
     const dt = q(".xrc-date-to");
@@ -1560,7 +2285,7 @@
     const words = R.activeTemplates(settings);
     q(".xrc-words").innerHTML = words.map((w) =>
       '<span class="xrc-word' + (custom.has(w) ? " xrc-word-custom" : "") + '">' + escapeHtml(w) +
-      '<button type="button" data-word="' + escapeHtml(w) + '" title="删除">×</button></span>').join("");
+      '<button type="button" data-word="' + escapeHtml(w) + '" title="' + escapeHtml(t("deleteWordTitle")) + '">×</button></span>').join("");
   }
 
   function renderPanel() {
@@ -1583,10 +2308,10 @@
     const dt = q(".xrc-date-to");
     if (document.activeElement !== df) df.value = settings.dateFrom || "";
     if (document.activeElement !== dt) dt.value = settings.dateTo || "";
-    const t = targetHandle();
+    const target = targetHandle();
     q(".xrc-detected").textContent = settings.targetHandle
-      ? "（手动）"
-      : (t ? "自动识别：@" + t : "未识别，请手动填写");
+      ? t("detectedManual")
+      : (target ? t("detectedAuto", target) : t("detectedNone"));
     const gotoWrap = q(".xrc-goto-wrap");
     if (gotoWrap) gotoWrap.hidden = onWithReplies();
     renderList();
@@ -1670,7 +2395,7 @@
           }
           ensurePanelMounted();
           updateTheme();
-          renderSettings();
+          applyLang();
           clearBars();
           scan();
         });
@@ -1684,7 +2409,7 @@
             return true;
           }
           if (msg && msg.type === "xrc:open") {
-            ensurePanelOpen("已开启并重新扫描当前页面");
+            ensurePanelOpen(t("openedMsg"));
             sendResponse({ ok: true, onWithReplies: onWithReplies(), handle: targetHandle() });
             return true;
           }

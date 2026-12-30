@@ -4,8 +4,14 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin: 6px 0 2px;
-  padding: 4px 8px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-basis: 100%;
+  flex-grow: 0;
+  align-self: stretch;
+  margin: 6px 0 4px 0;
+  padding: 5px 8px;
   border: 1px dashed rgba(29, 155, 240, 0.55);
   border-radius: 10px;
   background: rgba(29, 155, 240, 0.06);
@@ -206,4 +212,59 @@ html.xrc-dark-page .xrc-tag-metrics { color: #9aa7b2; }
   font-size: 11.5px;
 }
 
+/* v1.3.0: language toggle, soft follow banner, subtle author footer */
+.xrc-lang-btn {
+  width: auto !important;
+  padding: 0 7px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  border: 1px solid var(--xrc-border) !important;
+  margin-right: 2px;
+}
+.xrc-follow-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(29, 155, 240, 0.35);
+  background: rgba(29, 155, 240, 0.08);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.xrc-follow-btns {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.xrc-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--xrc-border);
+  font-size: 11px;
+  color: var(--xrc-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.xrc-footer a {
+  color: #1d9bf0;
+  text-decoration: none;
+  font-weight: 600;
+}
+.xrc-footer a:hover {
+  text-decoration: underline;
+}
+
 #xrc-panel [hidden] { display: none !important; }
+
+.xrc-follow-text a, .xrc-follow-link {
+  color: #1d9bf0;
+  text-decoration: none;
+  font-weight: 600;
+}
+.xrc-follow-text a:hover, .xrc-follow-link:hover {
+  text-decoration: underline;
+}

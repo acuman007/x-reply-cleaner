@@ -1,4 +1,4 @@
-// rules.js — X 灌水回复筛查：纯本地检测规则（零网络、零 API）
+// rules.js — X 灌水回复筛查 / X Reply Cleaner：纯本地检测规则（零网络、零 API）
 // UMD 风格：浏览器内容脚本中挂到 globalThis.XReplyRules；Node 中可用 require 导入测试。
 (function (root, factory) {
   const api = factory();
@@ -17,7 +17,7 @@
     "dd", "滴滴", "gm", "gn", "牛", "牛逼", "太牛了", "厉害", "太强了", "确实", "同感", "同意",
     "赞同", "说的对", "说得对", "说得好", "有道理", "哈哈", "哈哈哈", "笑死", "不错", "谢谢",
     "感谢分享", "感谢", "nice", "great", "agree", "agreed", "true", "this", "based", "thanks",
-    "thank you", "following", "followed", "lfg", "fire",
+    "thank you", "following", "followed", "lfg", "fire", "bump", "same", "lol",
   ];
 
   const DEFAULT_SETTINGS = {
@@ -60,11 +60,32 @@
     searchChunkStart: "",
     // v1.2.3
     enabled: true,
+    // v1.3.0
+    lang: "",
+    followBannerDismissed: false,
   };
 
   const TYPE_KEYS = ["typePhoto", "typeGif", "typeVideo", "typeQuote"];
   const TYPE_MODES = ["protect", "any", "only"];
   const TYPE_NAMES = { typePhoto: "图片", typeGif: "GIF", typeVideo: "视频", typeQuote: "引用转发" };
+  const TYPE_NAMES_I18N = {
+    zh: TYPE_NAMES,
+    en: { typePhoto: "Photo", typeGif: "GIF", typeVideo: "Video", typeQuote: "Quote" },
+  };
+
+  function detectDefaultLang() {
+    try {
+      if (typeof window !== "undefined" && typeof navigator !== "undefined" && navigator && navigator.language) {
+        return /^zh\b/i.test(String(navigator.language)) ? "zh" : "en";
+      }
+    } catch (e) { /* ignore */ }
+    return "zh";
+  }
+
+  function resolveLang(lang) {
+    if (lang === "zh" || lang === "en") return lang;
+    return detectDefaultLang();
+  }
 
   function optionalNum(v) {
     if (v === "" || v === null || v === undefined) return null;
@@ -250,6 +271,8 @@
     s.searchWindowDays = [0, 1, 3, 7].includes(wd) ? wd : 0;
     s.searchChunkStart = normalizeDateStr(s.searchChunkStart);
     s.enabled = s.enabled !== false;
+    s.lang = (stored && (stored.lang === "zh" || stored.lang === "en")) ? stored.lang : "";
+    s.followBannerDismissed = !!(stored && stored.followBannerDismissed === true);
     return s;
   }
 
@@ -326,18 +349,12 @@
 
   /**
    * 判定一条回复是否疑似灌水。
-   * input: { text, hasMedia?, hasPhoto?, hasGif?, hasVideo?, hasQuote, likes, replies, retweets?, bookmarks?, views?,
-   *          isReply, onWithReplies, date, datetime }
-   * 返回: { flagged, reasons[], protectedBy[], effective, length, date, outOfDateRange, metrics }
-   *
-   * 逻辑（依次）：
-   *  1. 仅限回复 / 日期范围外 → 不预选
-   *  2. 保护条件（任一满足 → 绝不预选）：内容类型=保护不删、曝光/点赞/回复/总互动/回复率/互动率达到保护线
-   *  3. 候选条件：文字规则 与 低数据条件，按 lowDataLogic 取 OR 或 AND
-   *  4. 内容类型=仅筛此类：若有任一类型设为仅筛此类，则必须包含其中之一才会预选
    */
   function classify(input, settings) {
     const s = mergeSettings(settings);
+    const lang = resolveLang(s.lang);
+    const en = lang === "en";
+    const tNames = TYPE_NAMES_I18N[lang] || TYPE_NAMES;
     const inp = input || {};
     const m = deriveMetrics(inp);
     const effective = stripMentionsAndUrls(inp.text);
@@ -356,7 +373,7 @@
     };
 
     if (s.repliesOnly && !inp.onWithReplies && !inp.isReply) {
-      result.protectedBy.push("非回复");
+      result.protectedBy.push(en ? "Not a reply" : "非回复");
       return result;
     }
     if (result.outOfDateRange) {
@@ -371,34 +388,40 @@
       typeQuote: m.hasQuote,
     };
     for (const k of TYPE_KEYS) {
-      if (s[k] === "protect" && typePresent[k]) result.protectedBy.push("带" + TYPE_NAMES[k]);
+      if (s[k] === "protect" && typePresent[k]) {
+        result.protectedBy.push(en ? ("Has " + tNames[k]) : ("带" + tNames[k]));
+      }
     }
     if (s.protectViews !== null && m.views !== null && m.views >= s.protectViews) {
-      result.protectedBy.push("曝光 " + m.views + " ≥ " + s.protectViews);
+      result.protectedBy.push((en ? "Views " : "曝光 ") + m.views + " ≥ " + s.protectViews);
     }
     if (s.protectHighEngagement) {
-      if (s.likeThreshold > 0 && m.likes >= s.likeThreshold) result.protectedBy.push("高赞 " + m.likes);
-      if (s.replyThreshold > 0 && m.replies >= s.replyThreshold) result.protectedBy.push("高回复 " + m.replies);
+      if (s.likeThreshold > 0 && m.likes >= s.likeThreshold) {
+        result.protectedBy.push((en ? "High likes " : "高赞 ") + m.likes);
+      }
+      if (s.replyThreshold > 0 && m.replies >= s.replyThreshold) {
+        result.protectedBy.push((en ? "High replies " : "高回复 ") + m.replies);
+      }
     }
     if (s.engagementThreshold !== null && s.engagementThreshold > 0 && m.engagement >= s.engagementThreshold) {
-      result.protectedBy.push("总互动 " + m.engagement + " ≥ " + s.engagementThreshold);
+      result.protectedBy.push((en ? "Engagement " : "总互动 ") + m.engagement + " ≥ " + s.engagementThreshold);
     }
     if (s.protectReplyRate !== null && m.replyRate !== null && m.replyRate >= s.protectReplyRate) {
-      result.protectedBy.push("回复率 " + fmtRate(m.replyRate));
+      result.protectedBy.push((en ? "Reply rate " : "回复率 ") + fmtRate(m.replyRate));
     }
     if (s.protectEngagementRate !== null && m.engagementRate !== null && m.engagementRate >= s.protectEngagementRate) {
-      result.protectedBy.push("互动率 " + fmtRate(m.engagementRate));
+      result.protectedBy.push((en ? "Eng. rate " : "互动率 ") + fmtRate(m.engagementRate));
     }
 
     // ---------- 3a. 文字规则 ----------
     const textHits = [];
     if (!effective) {
-      textHits.push(String(inp.text || "").trim() ? "仅@提及/链接" : "空白");
+      textHits.push(String(inp.text || "").trim() ? (en ? "Only @mention/URL" : "仅@提及/链接") : (en ? "Empty" : "空白"));
     } else if (isSymbolOrEmojiOnly(effective)) {
-      textHits.push("纯表情/符号");
+      textHits.push(en ? "Emoji/symbols only" : "纯表情/符号");
     }
     if (effective && s.shortLimit > 0 && length <= s.shortLimit && !textHits.length) {
-      textHits.push("过短（" + length + " 字）");
+      textHits.push(en ? ("Too short (" + length + " chars)") : ("过短（" + length + " 字）"));
     }
     if (effective) {
       const norm = normalizeWord(effective);
@@ -411,10 +434,10 @@
         const tc = t.replace(/\s+/g, "");
         return t === norm || tc === compact || (noEmoji && (t === noEmoji || tc === noEmojiCompact));
       });
-      if (matched) textHits.push("模板词「" + matched + "」");
+      if (matched) textHits.push(en ? ('Template "' + matched + '"') : ("模板词「" + matched + "」"));
     }
     if (effective && isRepetitive(effective)) {
-      textHits.push("重复水字");
+      textHits.push(en ? "Repetitive filler" : "重复水字");
     }
 
     // ---------- 3b. 低数据条件（任一已开启的条件满足即算命中低数据） ----------
@@ -422,19 +445,27 @@
     let lowActive = false;
     if (s.lowViewsEnabled && s.lowViewsMax !== null) {
       lowActive = true;
-      if (m.views !== null && m.views <= s.lowViewsMax) lowHits.push("低曝光 " + m.views + " ≤ " + s.lowViewsMax);
+      if (m.views !== null && m.views <= s.lowViewsMax) {
+        lowHits.push((en ? "Low views " : "低曝光 ") + m.views + " ≤ " + s.lowViewsMax);
+      }
     }
     if (s.lowReplyRateEnabled && s.lowReplyRateMax !== null) {
       lowActive = true;
-      if (m.replyRate !== null && m.replyRate <= s.lowReplyRateMax) lowHits.push("低回复率 " + fmtRate(m.replyRate));
+      if (m.replyRate !== null && m.replyRate <= s.lowReplyRateMax) {
+        lowHits.push((en ? "Low reply rate " : "低回复率 ") + fmtRate(m.replyRate));
+      }
     }
     if (s.lowEngagementRateEnabled && s.lowEngagementRateMax !== null) {
       lowActive = true;
-      if (m.engagementRate !== null && m.engagementRate <= s.lowEngagementRateMax) lowHits.push("低互动率 " + fmtRate(m.engagementRate));
+      if (m.engagementRate !== null && m.engagementRate <= s.lowEngagementRateMax) {
+        lowHits.push((en ? "Low eng. rate " : "低互动率 ") + fmtRate(m.engagementRate));
+      }
     }
     if (s.lowEngagementEnabled && s.lowEngagementMax !== null) {
       lowActive = true;
-      if (m.engagement <= s.lowEngagementMax) lowHits.push("低互动 " + m.engagement + " ≤ " + s.lowEngagementMax);
+      if (m.engagement <= s.lowEngagementMax) {
+        lowHits.push((en ? "Low eng. " : "低互动 ") + m.engagement + " ≤ " + s.lowEngagementMax);
+      }
     }
 
     const textOn = s.textRulesEnabled;
@@ -457,10 +488,10 @@
     if (onlyKeys.length) {
       const hitOnly = onlyKeys.filter((k) => typePresent[k]);
       if (!hitOnly.length) {
-        if (candidate) result.reasons = reasons.concat("不含「仅筛此类」类型");
+        if (candidate) result.reasons = reasons.concat(en ? "Missing required type" : "不含「仅筛此类」类型");
         return result;
       }
-      if (candidate) reasons.push("仅筛：" + hitOnly.map((k) => TYPE_NAMES[k]).join("/"));
+      if (candidate) reasons.push((en ? "Only: " : "仅筛：") + hitOnly.map((k) => tNames[k]).join("/"));
     }
 
     result.reasons = reasons;
@@ -471,28 +502,33 @@
     return result;
   }
 
-  // 供界面展示的一行指标摘要："曝光 42 · 赞 0 · 回 0 · 互动率 0%"
-  function metricsSummary(m) {
+  // 供界面展示的一行指标摘要
+  function metricsSummary(m, lang) {
     if (!m) return "";
+    const en = resolveLang(lang) === "en";
     const parts = [];
-    parts.push("曝光 " + (m.views === null || m.views === undefined ? "—" : fmtNum(m.views)));
-    parts.push("赞 " + fmtNum(m.likes));
-    parts.push("回 " + fmtNum(m.replies));
-    if (m.engagementRate !== null && m.engagementRate !== undefined) parts.push("互动率 " + fmtRate(m.engagementRate));
+    parts.push((en ? "Views " : "曝光 ") + (m.views === null || m.views === undefined ? "—" : fmtNum(m.views)));
+    parts.push((en ? "Likes " : "赞 ") + fmtNum(m.likes));
+    parts.push((en ? "Replies " : "回 ") + fmtNum(m.replies));
+    if (m.engagementRate !== null && m.engagementRate !== undefined) {
+      parts.push((en ? "ER " : "互动率 ") + fmtRate(m.engagementRate));
+    }
     return parts.join(" · ");
   }
 
-  function typeBadges(m) {
+  function typeBadges(m, lang) {
     if (!m) return [];
+    const en = resolveLang(lang) === "en";
     const out = [];
-    if (m.hasPhoto) out.push("图");
+    if (m.hasPhoto) out.push(en ? "Photo" : "图");
     if (m.hasGif) out.push("GIF");
-    if (m.hasVideo) out.push("视频");
-    if (m.hasQuote) out.push("引用");
+    if (m.hasVideo) out.push(en ? "Video" : "视频");
+    if (m.hasQuote) out.push(en ? "Quote" : "引用");
     return out;
   }
 
-  function computeSearchWindow(dateFrom, dateTo, windowDays, chunkStart) {
+  function computeSearchWindow(dateFrom, dateTo, windowDays, chunkStart, lang) {
+    const en = resolveLang(lang) === "en";
     let from = normalizeDateStr(dateFrom);
     let to = normalizeDateStr(dateTo);
     if (from && to && from > to) { const t = from; from = to; to = t; }
@@ -501,7 +537,7 @@
       return { from, to, chunked: false, hasPrev: false, hasNext: false };
     }
     if (!from) {
-      return { error: "按窗口直达需要先选择起始日期", chunked: true, hasPrev: false, hasNext: false };
+      return { error: en ? "Pick a start date first for windowed jump" : "按窗口直达需要先选择起始日期", chunked: true, hasPrev: false, hasNext: false };
     }
     const cs = normalizeDateStr(chunkStart);
     let cur = from;
@@ -519,6 +555,8 @@
   return {
     DEFAULT_TEMPLATES,
     DEFAULT_SETTINGS,
+    detectDefaultLang,
+    resolveLang,
     mergeSettings,
     normalizeWord,
     normalizeDateStr,
@@ -540,5 +578,6 @@
     typeBadges,
     TYPE_KEYS,
     TYPE_NAMES,
+    TYPE_NAMES_I18N,
   };
 });
